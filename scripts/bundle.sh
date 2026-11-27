@@ -50,6 +50,8 @@ if [[ "${PASTEME_RELEASE:-0}" == "1" ]]; then
   fi
 fi
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+# 这一版的变化（#88）：更新窗口从发布页的附件读，装好后的「新功能」窗口（#87）读应用里的这一份。
+cp Resources/WhatsNew.json "$APP/Contents/Resources/WhatsNew.json"
 if [[ "${PASTEME_RELEASE:-0}" != "1" ]]; then
   /usr/libexec/PlistBuddy \
     -c "Set :CFBundleIdentifier io.github.skjz.PasteMe.dev" \

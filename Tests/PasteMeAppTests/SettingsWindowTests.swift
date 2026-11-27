@@ -21,6 +21,26 @@ import PasteMeCore
         UserDefaults().removePersistentDomain(forName: suiteName)
     }
 
+    /// #91、#86：Liquid Glass 开关通知应用换背景；自动安装只有打开了自动检查时才能打开。
+    @Test func glassAndAutoInstallTogglesAreSavedAndPassedOn() {
+        var glass: [Bool] = []
+        var autoInstall: [Bool] = []
+        model.onLiquidGlassChange = { glass.append($0) }
+        model.onAutoInstallChange = { autoInstall.append($0) }
+        model.reload()
+        #expect(model.usesLiquidGlass && !model.installsUpdatesAutomatically)
+
+        model.setUsesLiquidGlass(false)
+        #expect(!settings.usesLiquidGlass && glass == [false])
+
+        model.setChecksForUpdates(false)
+        model.setInstallsUpdatesAutomatically(true)
+        #expect(!settings.installsUpdatesAutomatically && autoInstall.isEmpty)
+        model.setChecksForUpdates(true)
+        model.setInstallsUpdatesAutomatically(true)
+        #expect(settings.installsUpdatesAutomatically && model.installsUpdatesAutomatically && autoInstall == [true])
+    }
+
     @Test func togglesAreSavedAndPassedOnToTheApp() {
         var sharing: [Bool] = []
         var imagesAsFiles: [Bool] = []

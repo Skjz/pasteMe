@@ -39,12 +39,14 @@ final class SettingsModel {
     private(set) var pasteImagesAsFiles = false
     private(set) var copyEditedToClipboard = true
     private(set) var cursorStyle = CursorStyle.breathe
+    private(set) var usesLiquidGlass = true
     private(set) var panelRepeatAction = PanelRepeatAction.cyclePinboard
     private(set) var fileApp = OpenApp.systemDefault
     private(set) var folderApp = OpenApp.systemDefault
     private(set) var linkPreviewMode = LinkPreviewMode.off
     private(set) var historyRetention = HistoryRetention.never
     private(set) var checksForUpdates = true
+    private(set) var installsUpdatesAutomatically = false
     private(set) var pendingRetention: PendingRetention?
     /// 等用户确认的清空历史，值是会保留下来的 Pinboard 条目数。
     private(set) var pendingClear: Int?
@@ -91,6 +93,8 @@ final class SettingsModel {
     @ObservationIgnored var onImagesAsFilesChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onCopyEditedChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onCursorStyleChange: (CursorStyle) -> Void = { _ in }
+    /// 打开或关掉了 Liquid Glass 背景（#91）：已经建好的窗口立刻换背景。
+    @ObservationIgnored var onLiquidGlassChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onPanelRepeatActionChange: (PanelRepeatAction) -> Void = { _ in }
     /// 改了面板内的快捷键（#69）：通知面板立即按新组合响应。
     @ObservationIgnored var onPanelShortcutChange: ([PanelShortcutAction: KeyCombo]) -> Void = { _ in }
@@ -102,6 +106,8 @@ final class SettingsModel {
     @ObservationIgnored var onCheckForUpdates: () -> Void = {}
     /// 打开了自动检查更新：到时间了就马上查一次。
     @ObservationIgnored var onAutoUpdateChange: () -> Void = {}
+    /// 打开或关掉了自动安装更新（#86）。
+    @ObservationIgnored var onAutoInstallChange: (Bool) -> Void = { _ in }
     /// 换了自动清除的期限：按新的期限马上清除一次。
     @ObservationIgnored var onRetentionChange: () -> Void = {}
     /// 开始（true）或结束（false）录制快捷键：录制时先注销 PasteMe 自己的全局快捷键，结束后按设置重新注册。
@@ -131,12 +137,14 @@ final class SettingsModel {
         pasteImagesAsFiles = settings.pasteImagesAsFiles
         copyEditedToClipboard = settings.copyEditedToClipboard
         cursorStyle = settings.cursorStyle
+        usesLiquidGlass = settings.usesLiquidGlass
         panelRepeatAction = settings.panelRepeatAction
         fileApp = settings.fileApp
         folderApp = settings.folderApp
         linkPreviewMode = settings.linkPreviewMode
         historyRetention = settings.historyRetention
         checksForUpdates = settings.checksForUpdates
+        installsUpdatesAutomatically = settings.installsUpdatesAutomatically
         reloadShortcuts()
         shortcutNotes = [:]
         panelShortcutNotes = [:]
@@ -174,6 +182,14 @@ final class SettingsModel {
         settings.checksForUpdates = on
         checksForUpdates = on
         if on { onAutoUpdateChange() }
+    }
+
+    /// 自动安装更新（#86）只有打开了自动检查时才能打开，视图里这时是灰的，这里也不接受。
+    func setInstallsUpdatesAutomatically(_ on: Bool) {
+        guard !on || checksForUpdates else { return }
+        settings.installsUpdatesAutomatically = on
+        installsUpdatesAutomatically = on
+        onAutoInstallChange(on)
     }
 
     func checkForUpdates() {
@@ -353,6 +369,12 @@ final class SettingsModel {
         settings.cursorStyle = style
         cursorStyle = style
         onCursorStyleChange(style)
+    }
+
+    func setUsesLiquidGlass(_ on: Bool) {
+        settings.usesLiquidGlass = on
+        usesLiquidGlass = on
+        onLiquidGlassChange(on)
     }
 
     func setPanelRepeatAction(_ action: PanelRepeatAction) {

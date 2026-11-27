@@ -64,6 +64,13 @@ public struct Settings {
         nonmutating set { defaults.set(newValue.rawValue, forKey: Key.cursorStyle) }
     }
 
+    /// 面板和浮动窗口用 Liquid Glass 背景（#91，macOS 26 起）。默认 true；关掉后是不透明的背景，
+    /// 窗口后面的内容不用实时模糊、折射，渲染开销小一些。
+    public var usesLiquidGlass: Bool {
+        get { defaults.object(forKey: Key.usesLiquidGlass) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Key.usesLiquidGlass) }
+    }
+
     /// 面板开着时再按呼出快捷键的行为（#70）。默认切换到下一个 Pinboard，老用户升级后行为不变。
     public var panelRepeatAction: PanelRepeatAction {
         get { defaults.string(forKey: Key.panelRepeatAction).flatMap(PanelRepeatAction.init(rawValue:)) ?? .cyclePinboard }
@@ -191,6 +198,25 @@ public struct Settings {
         nonmutating set { defaults.set(newValue, forKey: Key.checksForUpdates) }
     }
 
+    /// 自动安装更新（#86）：自动检查查到能安装的新版本时，在后台下载、验签，等 Mac 空闲时装好并重新打开。
+    /// 默认 false：替换应用、重新打开要用户自己同意。只有打开了 `checksForUpdates` 时才起作用。
+    public var installsUpdatesAutomatically: Bool {
+        get { defaults.bool(forKey: Key.installsUpdatesAutomatically) }
+        nonmutating set { defaults.set(newValue, forKey: Key.installsUpdatesAutomatically) }
+    }
+
+    /// 自动安装时签名对不上或安装包里的应用不对的版本（#86）。不再自动试它，用户手动检查时照样提示。
+    public var refusedAutoInstallVersion: String? {
+        get { defaults.string(forKey: Key.refusedAutoInstallVersion) }
+        nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallVersion) }
+    }
+
+    /// 自动安装换应用前正在用的版本（#86）。新版本启动时读到它，说一声「已更新到」，然后清掉。
+    public var updatedFromVersion: String? {
+        get { defaults.string(forKey: Key.updatedFromVersion) }
+        nonmutating set { defaults.set(newValue, forKey: Key.updatedFromVersion) }
+    }
+
     /// 上一次成功检查更新的时间，没查过为 nil。
     public var lastUpdateCheck: Date? {
         get { defaults.object(forKey: Key.lastUpdateCheck) as? Date }
@@ -219,6 +245,7 @@ public struct Settings {
     private enum Key {
         static let showDuringScreenSharing = "showDuringScreenSharing"
         static let cursorStyle = "cursorStyle"
+        static let usesLiquidGlass = "usesLiquidGlass"
         static let panelRepeatAction = "panelRepeatAction"
         static let appAliases = "appAliases"
         static let pasteImagesAsFiles = "pasteImagesAsFiles"
@@ -231,6 +258,9 @@ public struct Settings {
         static let checksForUpdates = "checksForUpdates"
         static let lastUpdateCheck = "lastUpdateCheck"
         static let skippedUpdateVersion = "skippedUpdateVersion"
+        static let installsUpdatesAutomatically = "installsUpdatesAutomatically"
+        static let refusedAutoInstallVersion = "refusedAutoInstallVersion"
+        static let updatedFromVersion = "updatedFromVersion"
         static let accessibilityRequirement = "accessibilityRequirement"
 
         static func shortcut(_ action: GlobalAction) -> String {

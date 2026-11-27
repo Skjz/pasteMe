@@ -491,6 +491,14 @@ private struct PanelPage: View {
                 }
                 .padding(11)
             }
+            if #available(macOS 26, *) {
+                SettingsGroup(title: "背景", footer: "关掉后面板、预览和浮窗换成不透明的背景，不再实时模糊后面的内容，渲染开销更小。") {
+                    SettingsRow(title: "使用 Liquid Glass 背景") {
+                        Toggle("使用 Liquid Glass 背景", isOn: Binding(get: { model.usesLiquidGlass }, set: model.setUsesLiquidGlass))
+                            .labelsHidden()
+                    }
+                }
+            }
             SettingsGroup(title: "呼出快捷键", footer: panelRepeatDetail) {
                 SettingsRow(title: "面板开着时再按") {
                     Picker(
@@ -762,6 +770,15 @@ private struct AboutPage: View {
                 SettingsRow(title: "自动检查更新", detail: "每天检查一次，有新版本时在菜单栏提示。") {
                     Toggle("自动检查更新", isOn: Binding(get: { model.checksForUpdates }, set: model.setChecksForUpdates))
                         .labelsHidden()
+                }
+                SettingsDivider()
+                SettingsRow(title: "自动安装更新", detail: "在后台下载，Mac 空闲时装好并重新打开；一直在用时退出 PasteMe 时安装。") {
+                    Toggle(
+                        "自动安装更新",
+                        isOn: Binding(get: { model.checksForUpdates && model.installsUpdatesAutomatically }, set: model.setInstallsUpdatesAutomatically)
+                    )
+                    .labelsHidden()
+                    .disabled(!model.checksForUpdates)
                 }
                 SettingsDivider()
                 SettingsRow(title: "检查更新") {

@@ -29,7 +29,7 @@ struct ClipCardView: View {
             RoundedRectangle(cornerRadius: Self.cornerRadius)
                 .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.15), radius: 3, y: 1)
+        .modifier(TempCardShadow())
         .contentShape(Rectangle())
     }
 
@@ -485,5 +485,13 @@ enum AppIconCache {
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         cache[bundleID] = icon
         return icon
+    }
+}
+
+// TEMP(#91 测量)：PM_NO_CARD_SHADOW=1 去掉卡片的阴影。
+private struct TempCardShadow: ViewModifier {
+    nonisolated static let off = ProcessInfo.processInfo.environment["PM_NO_CARD_SHADOW"] == "1"
+    func body(content: Content) -> some View {
+        if Self.off { content } else { content.shadow(color: .black.opacity(0.15), radius: 3, y: 1) }
     }
 }

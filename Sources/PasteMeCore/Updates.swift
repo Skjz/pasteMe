@@ -34,13 +34,16 @@ public struct UpdateRelease: Equatable, Sendable {
     public let page: URL
     public let dmg: URL?
     public let signature: URL?
+    /// 「这一版的变化」（`WhatsNew.json`，#88）。旧的发布没有。没有签名，只当纯文本显示。
+    public let whatsNew: URL?
 
-    public init(version: AppVersion, notes: String, page: URL, dmg: URL?, signature: URL?) {
+    public init(version: AppVersion, notes: String, page: URL, dmg: URL?, signature: URL?, whatsNew: URL? = nil) {
         self.version = version
         self.notes = notes
         self.page = page
         self.dmg = dmg
         self.signature = signature
+        self.whatsNew = whatsNew
     }
 
     /// DMG 和签名都有，能下载下来验证、自动安装。没有签名的发布不能装，也不给下载页面（`Updater.warnUnsigned`）。
@@ -76,7 +79,7 @@ public struct UpdateRelease: Equatable, Sendable {
         func asset(_ name: String) -> URL? { release.assets.first { $0.name == name }?.browser_download_url }
         return UpdateRelease(
             version: version, notes: release.body ?? "", page: release.html_url,
-            dmg: asset(dmgName), signature: asset(dmgName + ".sig")
+            dmg: asset(dmgName), signature: asset(dmgName + ".sig"), whatsNew: asset(WhatsNew.fileName)
         )
     }
 }
@@ -164,6 +167,15 @@ public struct UpdateClient: Sendable {
         return UpdateRelease.parse(latestRelease: data)
     }
 
+    /// 发布页上的「这一版的变化」（#88）。没有这个附件、读不出来、写的不是这个版本时为 nil，界面改用发布说明里的标题。
+    /// 附件没有签名，最多读 `WhatsNew.maximumSize` 字节。
+    public func whatsNew(for release: UpdateRelease) async throws -> WhatsNew? {
+        guard let url = release.whatsNew else { return nil }
+        let data = try await fetch(url, limit: WhatsNew.maximumSize, tooLarge: UpdateError.unexpectedApp("WhatsNew.json 太大"))
+        guard let parsed = WhatsNew.parse(data), parsed.version == release.version else { return nil }
+        return parsed
+    }
+
     /// 下载 DMG 和签名，验证通过后把 DMG 写进 `directory`，返回它的位置。
     /// DMG 每读到 64 KB 调用一次 `progress`（已经读到的字节数、响应头里的总大小，没有时为 nil），读完再调用一次。
     /// 外面的 Task 取消时停下，抛出 `CancellationError`。
@@ -174,7 +186,7 @@ public struct UpdateClient: Sendable {
     ) async throws -> URL {
         guard let dmgURL = release.dmg, let signatureURL = release.signature else { throw UpdateError.badSignature }
         async let dmg = fetchReportingProgress(dmgURL, progress: progress)
-        async let signature = fetch(signatureURL, limit: Self.maximumSignatureSize)
+        async let signature = fetch(signatureURL, limit: Self.maximumSignatureSize, tooLarge: UpdateError.badSignature)
         let (dmgData, signatureData) = try await (dmg, signature)
         guard UpdateSignature.isValid(signatureData, for: dmgData, publicKey: publicKey) else { throw UpdateError.badSignature }
         let file = directory.appendingPathComponent("PasteMe-\(release.version).dmg")
@@ -209,14 +221,14 @@ public struct UpdateClient: Sendable {
         return data
     }
 
-    /// 读完整个回复，超过 `limit` 字节就停下、当作签名不对。
-    private func fetch(_ url: URL, limit: Int) async throws -> Data {
+    /// 读完整个回复，超过 `limit` 字节就停下、抛出 `tooLarge`。
+    private func fetch(_ url: URL, limit: Int, tooLarge: Error) async throws -> Data {
         let (bytes, response) = try await session.bytes(from: url)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw UpdateError.badResponse(status) }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < limit else { throw UpdateError.badSignature }
+            guard data.count < limit else { throw tooLarge }
             data.append(byte)
         }
         return data

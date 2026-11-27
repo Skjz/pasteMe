@@ -27,6 +27,22 @@ import Testing
         #expect(Settings(defaults: defaults).showDuringScreenSharing == false)
     }
 
+    /// #91：默认用 Liquid Glass；#86：默认不自动安装。
+    @Test func glassIsOnAndAutoInstallOffByDefaultAndBothPersist() {
+        #expect(Settings(defaults: defaults).usesLiquidGlass == true)
+        #expect(Settings(defaults: defaults).installsUpdatesAutomatically == false)
+        #expect(Settings(defaults: defaults).refusedAutoInstallVersion == nil)
+        #expect(Settings(defaults: defaults).updatedFromVersion == nil)
+        Settings(defaults: defaults).usesLiquidGlass = false
+        Settings(defaults: defaults).installsUpdatesAutomatically = true
+        Settings(defaults: defaults).refusedAutoInstallVersion = "0.4.0"
+        Settings(defaults: defaults).updatedFromVersion = "0.3.1"
+        #expect(Settings(defaults: defaults).usesLiquidGlass == false)
+        #expect(Settings(defaults: defaults).installsUpdatesAutomatically == true)
+        #expect(Settings(defaults: defaults).refusedAutoInstallVersion == "0.4.0")
+        #expect(Settings(defaults: defaults).updatedFromVersion == "0.3.1")
+    }
+
     @Test func cursorStyleIsBreatheByDefault() {
         #expect(Settings(defaults: defaults).cursorStyle == .breathe)
     }

@@ -1,0 +1,13 @@
+{
+  "version": "0.4.0",
+  "items": [
+    { "title": "⌘← ⌘→ 到开头和末尾", "detail": "焦点在卡片上时按 ⌘→，直接到整个历史的最后一条。", "symbol": "arrow.right.to.line" },
+    { "title": "⌥← ⌥→ 翻一屏", "detail": "一次往前或往后翻过一整屏卡片。", "symbol": "rectangle.split.3x1" },
+    { "title": "可以自动安装更新", "detail": "在设置的「关于」页打开，Mac 空闲时装好并重新打开。", "symbol": "arrow.down.circle" },
+    { "title": "切换标签改为 ⌘[ ⌘]", "detail": "在「历史」和 Pinboard 之间切换，搜索时也能用。", "symbol": "rectangle.stack" },
+    { "title": "快捷键可以只用一个键", "detail": "在设置的「通用」页把呼出面板录成 F5 这样的单个键。", "symbol": "keyboard" },
+    { "title": "可以关掉玻璃背景", "detail": "在设置的「面板」页关掉 Liquid Glass 背景。", "symbol": "circle.lefthalf.filled" },
+    { "title": "自动清除可选 1 天", "detail": "在设置的「历史」页选「1 天前的」，只留最近一天。", "symbol": "clock.arrow.circlepath" },
+    { "title": "菜单栏提示新版本", "detail": "有新版本时，菜单栏图标右上角多一个小圆点。", "symbol": "app.badge" }
+  ]
+}

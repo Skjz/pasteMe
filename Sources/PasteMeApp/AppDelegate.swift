@@ -79,6 +79,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         model.copyEditedToClipboard = settings.copyEditedToClipboard
         model.fileApp = settings.fileApp
         model.folderApp = settings.folderApp
+        WindowBackground.style = settings.usesLiquidGlass ? .glass : .opaque
+        // TEMP(#91 测量)：PM_BACKGROUND=glass|material|opaque 盖过设置。
+        switch ProcessInfo.processInfo.environment["PM_BACKGROUND"] {
+        case "glass": WindowBackground.style = .glass
+        case "material": WindowBackground.style = .material
+        case "opaque": WindowBackground.style = .opaque
+        default: break
+        }
         panel = PanelController(model: model)
         panel.showsDuringScreenSharing = settings.showDuringScreenSharing
         panel.repeatAction = settings.panelRepeatAction
@@ -138,6 +146,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         shortcuts.set(.pasteStack) { [weak self] in self?.pasteStack.toggle() }
         shortcuts.registerAll()
 
+        updater.onBadgeChange = { [weak self] in self?.updateStatusIcon() }
+        updater.isIdle = { [weak self] in self?.isIdleForUpdate ?? false }
+        updater.userIsBack = { Self.secondsSinceLastInput < 10 }
         setUpMainMenu()
         setUpStatusItem()
         panel.prewarm()
@@ -172,6 +183,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             self?.removeExpiredFiles()
             self?.clearOldHistory()
         }
+        // 刚由自动安装换成了新版本：说一声（#86）。
+        updater.announceUpdateIfNeeded()
         // 自动检查更新等启动时的事都做完了再查。
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             self?.updater.checkIfDue()
@@ -240,6 +253,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         settingsModel.onImagesAsFilesChange = { [weak self] on in self?.model.pastesImagesAsFiles = on }
         settingsModel.onCopyEditedChange = { [weak self] on in self?.model.copyEditedToClipboard = on }
         settingsModel.onCursorStyleChange = { [weak self] style in self?.model.cursorStyle = style }
+        settingsModel.onLiquidGlassChange = { WindowBackground.style = $0 ? .glass : .opaque }
         settingsModel.onPanelRepeatActionChange = { [weak self] action in self?.panel.repeatAction = action }
         settingsModel.onPanelShortcutChange = { [weak self] shortcuts in
             self?.panel.panelShortcuts = shortcuts
@@ -258,6 +272,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         settingsModel.onRetentionChange = { [weak self] in self?.clearOldHistory() }
         settingsModel.onCheckForUpdates = { [weak self] in self?.updater.checkNow() }
         settingsModel.onAutoUpdateChange = { [weak self] in self?.updater.checkIfDue() }
+        settingsModel.onAutoInstallChange = { [weak self] _ in
+            // 刚打开时已经查到过新版本的话，不用等一天：马上再查一次，按新的设置处理。
+            self?.settings.lastUpdateCheck = nil
+            self?.updater.checkIfDue()
+        }
         return settingsModel
     }
 
@@ -411,7 +430,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     private func setUpStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = StatusIcon.normal
+        updateStatusIcon()
 
         // 菜单里只放常用的操作，开关都在设置窗口里。
         let menu = NSMenu()
@@ -463,6 +482,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         main.addItem(windowItem)
 
         NSApp.mainMenu = main
+    }
+
+    /// 自动安装下载好了却一直没等到空闲（#86）：退出时装上，下次打开就是新版本。
+    public func applicationWillTerminate(_ notification: Notification) {
+        updater.installBeforeQuit()
     }
 
     public func menuWillOpen(_ menu: NSMenu) {
@@ -548,9 +572,22 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     /// 暂停记录比 Paste Stack 更要紧：两者同时时显示暂停的图标。
     private func updateStatusIcon() {
-        statusItem.button?.image = recorder.isPaused ? StatusIcon.paused
-            : pasteStack.stack.isActive ? StatusIcon.pasteStack
-            : StatusIcon.normal
+        let state = StatusIcon.State(
+            paused: recorder.isPaused,
+            pasteStack: pasteStack.stack.isActive,
+            updateAvailable: updater.showsBadge
+        )
+        statusItem.button?.image = StatusIcon.image(for: state)
+        statusItem.button?.setAccessibilityLabel(state.accessibilityDescription)
+    }
+
+    private var isIdleForUpdate: Bool {
+        Updater.isIdle(panelVisible: panel.isVisible, pasteStackActive: pasteStack.stack.isActive, secondsSinceInput: Self.secondsSinceLastInput)
+    }
+
+    private static var secondsSinceLastInput: TimeInterval {
+        // `~0` 是任何类型的输入事件（kCGAnyInputEventType）。
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0) ?? .mouseMoved)
     }
 
     private func pauseDidChange() {
