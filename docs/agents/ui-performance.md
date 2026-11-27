@@ -29,12 +29,15 @@
 - 传给应用的参数放在次数后面，例如 `scripts/bench-panel.sh 9 -cursorStyle flow`。
 - 基准按开发版运行（ADR 0009），读的是开发版偏好域 `io.github.skjz.PasteMe.dev` 里的设置，一般是默认值，不是用户自己的设置。和 ADR 0009 之前的提交比较时，旧提交读的是用户的设置；两边设置不同（比如光标样式）时，用上面的参数把它们设成一样。
 - 用户在自己的历史上觉得卡、基准却测不出来时，用用户的数据和 release 版本测：`PASTEME_BENCH_HISTORY=<history.sqlite>` 用这份历史的副本（`sqlite3 .backup` 拷贝，原文件不动），`PASTEME_BENCH_RELEASE=1` 用 release 优化编译。对比 main 时先用 `sqlite3 .backup` 固定一份副本，两边用同一份。
+- 渲染端（合成、模糊）的开销不在主线程上，看 GPU 占用：`ioreg -r -d 1 -w 0 -c IOAccelerator` 里的 `Device Utilization %`，不用 sudo，每 0.2 秒读一次求平均。WindowServer 的 CPU 用 `top -l 0 -s 1 -stats command,cpu` 直接写进文件再算，不要接管道放后台（`$!` 是管道最后一个进程，杀不掉 top）。
 - 不想占用户的屏幕时，在另一台 Mac 上跑：本机编译 release 基准（`swift build -c release -Xswiftc -DDEBUG --build-path .build/bench-release`），把 `PasteMe` 拷过去，在临时 home 里运行。那台机器的屏幕如果是远程桌面的虚拟显示器，`presented` 一直是 0，上屏读数用不了，只看主线程的读数。想知道时间花在哪，用系统自带的 `sample <pid> 20 1` 采样，不需要 Xcode，也不会像 Instruments 那样在 `$TMPDIR` 留下大文件。
 - 中位数会藏住偶尔的大卡顿：循环次数加到 25 次左右，把每一行都存下来，再算平均值和最差的 10%。
 
 ## 已经确认过的渲染端开销
 
 - 在运行时裁切超出范围的子视图：比如标题栏 `.clipped()` 裁掉放大的图标，会让每张卡片在入场动画里逐帧重新合成（#17，在 #20 修复）。解决办法是把裁好的样子预先画成图片，见 `AppIconCache.headerIcon`。
+
+- Liquid Glass 背景（#91）：在一台有真实屏幕的 M1 Pro（macOS 26.4，内建 XDR 屏幕）上背靠背测玻璃、旧的毛玻璃（`NSVisualEffectView`）、不透明背景和「玻璃但卡片不带阴影」，呼出收起、`--move`、`--delete` 各两轮（release），同时每 0.2 秒读一次 GPU 占用（`ioreg -r -d 1 -c IOAccelerator` 的 `Device Utilization %`，不用 sudo）、每秒记一次 WindowServer 的 CPU。四种配置的 `present_missed` 中位数都在 0～2 帧，看不出差别；毛玻璃和玻璃的 GPU 占用也一样（呼出收起约 43%～46%，移动光标 47%～70%）。不透明背景有一半的轮次 GPU、WindowServer 明显低一些（呼出收起 27% 对 42%～46%，删除时 WindowServer 24% 对 43%～50%），另一半和玻璃一样；卡片去掉阴影只在呼出收起时低一些（GPU 25%～34%）。两轮之间的波动有十几个百分点，结论只能是：这台机器上三种背景都不掉帧，关掉玻璃省的是 GPU 和 WindowServer 的负载，毛玻璃省不了。所以设置里只有「玻璃」和「不透明」两档。远程桌面的虚拟显示器（M4 Max）上 GPU 占用一直是 0，WindowServer 和主线程也分不出几种背景，渲染端的开销要在真实屏幕上测。
 
 ## 已经确认过的主线程开销
 
