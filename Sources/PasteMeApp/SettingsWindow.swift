@@ -394,7 +394,7 @@ private struct GeneralPage: View {
                     }
                 }
             }
-            SettingsGroup(title: "全局快捷键", footer: "点击后按下新组合；esc 取消，⌫ 清除。") {
+            SettingsGroup(title: "全局快捷键", footer: "点击后按下新组合，单个键也可以；单键会在所有应用里被拦下、不再输入字符。") {
                 ForEach(GlobalAction.allCases, id: \.self) { action in
                     if action != GlobalAction.allCases.first {
                         SettingsDivider()
@@ -407,6 +407,7 @@ private struct GeneralPage: View {
                             defaultCombo: action.defaultCombo,
                             recording: model.recordingShortcut == action,
                             onToggle: { model.toggleRecording(action) },
+                            onClear: model.clearRecordingShortcut,
                             onReset: { model.resetShortcut(action) }
                         )
                     }
@@ -425,6 +426,7 @@ private struct GeneralPage: View {
                             defaultCombo: action.defaultCombo,
                             recording: model.recordingPanelShortcut == action,
                             onToggle: { model.toggleRecording(action) },
+                            onClear: model.clearRecordingShortcut,
                             onReset: { model.resetShortcut(action) }
                         )
                     }
@@ -435,18 +437,29 @@ private struct GeneralPage: View {
 }
 
 /// 一个可录制的快捷键按钮（#50、#69）：按钮上是现在的组合，点了开始录制，按键由 `SettingsWindow` 的事件监视器交给
-/// `SettingsModel.recordKey`。和默认值不同时旁边有「恢复默认」。
+/// `SettingsModel.recordKey`。录制时任何键都会被录下（#83），所以旁边放「清除」「取消」两个按钮，再点一次录制框也是取消。
+/// 不在录制、和默认值不同时旁边有「恢复默认」。
 private struct ShortcutRecorderButton: View {
     let title: String
     let combo: KeyCombo?
     let defaultCombo: KeyCombo
     let recording: Bool
     let onToggle: () -> Void
+    let onClear: () -> Void
     let onReset: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            if !recording, combo != defaultCombo {
+            if recording {
+                Button("清除", action: onClear)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .fixedSize()
+                Button("取消", action: onToggle)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .fixedSize()
+            } else if combo != defaultCombo {
                 Button("恢复默认", action: onReset)
                     .buttonStyle(.borderless)
                     .controlSize(.small)
@@ -789,6 +802,7 @@ extension HistoryRetention {
     var title: String {
         switch self {
         case .never: "永不"
+        case .day: "1 天前的"
         case .week: "7 天前的"
         case .month: "30 天前的"
         case .quarter: "90 天前的"

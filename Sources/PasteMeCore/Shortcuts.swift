@@ -58,26 +58,46 @@ public enum PanelShortcutAction: String, CaseIterable, Sendable {
     case previousTab
     case nextTab
     case showConversions
+    /// 选中列表的第一张卡片（#90）。
+    case firstCard
+    /// 选中整个列表的最后一张卡片，「历史」还没读出来的部分也算（#90）。
+    case lastCard
+    /// 往前、往后跳一屏（#90）。
+    case previousPage
+    case nextPage
 
     public var title: String {
         switch self {
         case .previousTab: "切换到上一个标签"
         case .nextTab: "切换到下一个标签"
         case .showConversions: "打开转换菜单"
+        case .firstCard: "选中第一张卡片"
+        case .lastCard: "选中最后一张卡片"
+        case .previousPage: "往前翻一屏"
+        case .nextPage: "往后翻一屏"
         }
     }
 
-    /// 没改过时的快捷键。键码是 Carbon 的 `kVK_LeftArrow`（123）、`kVK_RightArrow`（124）和 `kVK_ANSI_T`（17）。
+    /// 没改过时的快捷键。键码是 Carbon 的 `kVK_ANSI_LeftBracket`（33）、`kVK_ANSI_RightBracket`（30）、
+    /// `kVK_ANSI_T`（17）、`kVK_LeftArrow`（123）和 `kVK_RightArrow`（124）。
+    /// 切换标签原来是 ⌘← ⌘→（#90 改成 ⌘[ ⌘]，⌘← ⌘→ 给了到开头、末尾）。
     public var defaultCombo: KeyCombo {
         switch self {
-        case .previousTab: KeyCombo(keyCode: 123, modifiers: [.command])
-        case .nextTab: KeyCombo(keyCode: 124, modifiers: [.command])
+        case .previousTab: KeyCombo(keyCode: 33, modifiers: [.command])
+        case .nextTab: KeyCombo(keyCode: 30, modifiers: [.command])
         case .showConversions: KeyCombo(keyCode: 17, modifiers: [.command])
+        case .firstCard: KeyCombo(keyCode: 123, modifiers: [.command])
+        case .lastCard: KeyCombo(keyCode: 124, modifiers: [.command])
+        case .previousPage: KeyCombo(keyCode: 123, modifiers: [.option])
+        case .nextPage: KeyCombo(keyCode: 124, modifiers: [.option])
         }
     }
 }
 
 /// 录下的新组合能不能用（#50、#69）。
+///
+/// 不限制用哪个键（#83）：单个字母、F 键、只加 ⇧ 的组合都可以。录成会打出字符的键以后，全局快捷键在所有应用里拦下这个键，
+/// 面板内快捷键在面板里执行命令、不再输入到搜索框，这是用户自己的选择。只拒绝两个功能抢同一个键的情况。
 public enum ShortcutRules {
     /// 全局快捷键的新组合有什么问题，可以用时为 nil。有问题时不保存。
     ///
@@ -90,10 +110,6 @@ public enum ShortcutRules {
         current: [GlobalAction: KeyCombo],
         isReservedBySystem: (KeyCombo) -> Bool
     ) -> String? {
-        // 只带 ⇧ 或者不带修饰键的组合，在别的应用里打字时也会被拦下。
-        guard !combo.modifiers.isDisjoint(with: [.command, .option, .control]) else {
-            return "至少包含 ⌘、⌃ 或 ⌥"
-        }
         if let other = GlobalAction.allCases.first(where: { $0 != action && current[$0] == combo }) {
             return "和「\(other.title)」的快捷键相同"
         }
@@ -116,10 +132,6 @@ public enum ShortcutRules {
         fixedTitle: (KeyCombo) -> String?,
         isReservedBySystem: (KeyCombo) -> Bool
     ) -> String? {
-        // 不带修饰键的方向键、字母会和选择卡片、打字进搜索框冲突。
-        guard !combo.modifiers.isDisjoint(with: [.command, .option, .control]) else {
-            return "至少包含 ⌘、⌃ 或 ⌥"
-        }
         if let other = PanelShortcutAction.allCases.first(where: { $0 != action && current[$0] == combo }) {
             return "和「\(other.title)」的快捷键相同"
         }

@@ -19,6 +19,7 @@ public enum PanelRepeatAction: String, CaseIterable, Sendable {
 /// 自动清除多久以前的历史（#34）。只清除不在 Pinboard 里的条目，按最后一次使用的时间算。
 public enum HistoryRetention: String, CaseIterable, Sendable {
     case never
+    case day
     case week
     case month
     case quarter
@@ -28,6 +29,7 @@ public enum HistoryRetention: String, CaseIterable, Sendable {
     public var days: Int? {
         switch self {
         case .never: nil
+        case .day: 1
         case .week: 7
         case .month: 30
         case .quarter: 90
@@ -144,8 +146,18 @@ public struct Settings {
     }
 
     /// 面板内快捷键（#69）。没改过时是默认值，清除了是 nil。存的值认不出来时也按默认值处理。
+    ///
+    /// 没改过的命令跟着新版本的默认值走（#90 把切换标签从 ⌘← ⌘→ 改成了 ⌘[ ⌘]）。用户给别的命令录过的组合正好是
+    /// 这个默认值时，用户的设置优先，这个命令没有快捷键。
     public func shortcut(for action: PanelShortcutAction) -> KeyCombo? {
-        readShortcut(forKey: Key.panelShortcut(action), defaultCombo: action.defaultCombo)
+        if defaults.object(forKey: Key.panelShortcut(action)) == nil {
+            let taken = PanelShortcutAction.allCases.contains { other in
+                other != action && defaults.object(forKey: Key.panelShortcut(other)) != nil
+                    && readShortcut(forKey: Key.panelShortcut(other), defaultCombo: other.defaultCombo) == action.defaultCombo
+            }
+            if taken { return nil }
+        }
+        return readShortcut(forKey: Key.panelShortcut(action), defaultCombo: action.defaultCombo)
     }
 
     /// 改成 `combo`；传 nil 是清除。

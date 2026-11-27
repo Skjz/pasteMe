@@ -26,7 +26,7 @@ struct HistoryView: View {
     /// 卡片列表下边的留白。
     private static let bottomRoom: CGFloat = 10
     /// 卡片列表左右两端的留白。选中的卡片放大、外面再套一圈光标后，离面板边缘仍有约 20 点。
-    private static let sideMargin: CGFloat = 30
+    nonisolated private static let sideMargin: CGFloat = 30
     /// 选中的卡片放大到的比例。
     nonisolated static let selectedScale: CGFloat = 1.05
     /// 卡片和空位都不做淡入淡出：删除时卡片变成同一位置上的空位，颗粒接替了它；空位去掉时本来就看不见，
@@ -161,6 +161,8 @@ struct HistoryView: View {
                             .padding(.leading, Self.badgeRoom)
                             .transition(Self.cardTransition)
                             .id(card.id)
+                            // 滚到已读部分的一头时接着读（#90）。
+                            .onAppear { model.cardAppeared(card.id) }
                     }
                 }
                 .padding(.top, Self.badgeRoom)
@@ -177,6 +179,8 @@ struct HistoryView: View {
                 }
             }
             .coordinateSpace(.named(Self.scrollSpace))
+            // ⌥← ⌥→ 一次翻多少张（#90）。
+            .onGeometryChange(for: Int.self) { Self.cardsPerScreen(width: $0.size.width) } action: { model.cardsPerPage = $0 }
             // 放大的卡片和光标的光晕会超出滚动区域的上下边，不裁掉。
             .scrollClipDisabled()
             // 左右留白用 contentMargins 而不是 padding：滚动到某张卡片时，scrollTo 也会留出这段距离，
@@ -202,6 +206,13 @@ struct HistoryView: View {
                 transaction.disablesAnimations = true
                 withTransaction(transaction) { proxy.scrollTo(id, anchor: .center) }
             }
+            // ⌘← ⌘→ ⌥← ⌥→（#90）：直接跳过去，不播放逐张滚过去的动画。写在上面几个之后，盖掉选中项变化时带动画的那次。
+            .onChange(of: model.scrollJump) { _, jump in
+                guard let jump else { return }
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { proxy.scrollTo(jump.id, anchor: jump.edge == .leading ? .leading : .trailing) }
+            }
             // 呼出面板时从最前面开始显示：上次可能用触控板滚到了后面，而选中项还是第一张，上面的 scrollTo 不会触发。
             // 已经在最前面时不滚：再滚一次，呼出动画会多缺一帧。
             .onChange(of: model.showCount) {
@@ -213,6 +224,12 @@ struct HistoryView: View {
 
     /// 卡片列表滚动区域的坐标系，用来算出滚动到了哪里。
     nonisolated private static let scrollSpace = "cardScroll"
+
+    /// 卡片列表宽 `width` 时，从左边留白开始能完整显示几张卡片（#90），至少一张。
+    nonisolated static func cardsPerScreen(width: CGFloat) -> Int {
+        let pitch = ClipCardView.size.width + cardSpacing
+        return max(1, Int(((width - sideMargin + cardSpacing) / pitch).rounded(.down)))
+    }
 
     /// 最左边一张完整显示的格子在 `cards` 里的位置（#39）。`contentMinX` 是卡片列表的左边在滚动区域里的位置，
     /// 往右翻时变成负数。差半个点以内也算完整显示，滚动停在小数位置上时不会少算一张。

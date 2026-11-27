@@ -79,6 +79,12 @@ enum PanelCommand: Equatable {
     case openSelected
     /// ⌥← ⌥→：预览几个文件的条目时换成上一个、下一个文件。
     case previewFile(by: Int)
+    /// ⌘←：选中第一张卡片（#90）。
+    case selectFirst
+    /// ⌘→：选中整个列表的最后一张卡片（#90）。
+    case selectLast
+    /// ⌥← ⌥→：往前、往后跳一屏（#90）。
+    case movePage(by: Int)
 }
 
 /// 按键交给谁处理。
@@ -103,8 +109,9 @@ enum PanelKeyAction: Equatable {
 /// ⌘C 把选中的条目拷贝到剪贴板（#35）；焦点在搜索框时这两个键交给搜索框。
 ///
 /// 焦点在卡片上时空格打开预览，预览开着时空格和 esc 关掉它（#10）。⌘T 在选中的卡片下面弹出「转换」菜单（#27），
-/// ⌘O 打开选中的链接、文件或文件夹（#51），这两个在搜索框里也起作用。⌘← ⌘→ 在「历史」和各个 Pinboard
-/// 之间切换，规则和 ← → 一样：搜索框里有文字时交给搜索框移动插入点（#9）。
+/// ⌘O 打开选中的链接、文件或文件夹（#51），这两个在搜索框里也起作用。⌘[ ⌘] 在「历史」和各个 Pinboard
+/// 之间切换（#90，原来是 ⌘← ⌘→），搜索框里有文字时也能用。⌘← ⌘→ 到第一张、最后一张卡片，⌥← ⌥→ 翻一屏，
+/// 规则和 ← → 一样：搜索框里有文字时交给搜索框移动插入点（#9）；预览几个文件的条目时 ⌥← ⌥→ 换文件。
 enum PanelKeymap {
     /// 可录制面板命令的默认组合（#69）。
     static let defaultShortcuts: [PanelShortcutAction: KeyCombo] = Dictionary(
@@ -215,6 +222,10 @@ enum PanelKeymap {
         case .previousTab: .switchTab(by: -1)
         case .nextTab: .switchTab(by: 1)
         case .showConversions: .showConversions
+        case .firstCard: .selectFirst
+        case .lastCard: .selectLast
+        case .previousPage: .movePage(by: -1)
+        case .nextPage: .movePage(by: 1)
         }
     }
 
@@ -259,8 +270,19 @@ enum PanelKeymap {
            let index = digitKeyCodes.firstIndex(of: combo.keyCode) {
             return "粘贴第 \(index + 1) 张卡片"
         }
-        if combo.modifiers == [.option], combo.keyCode == kVK_LeftArrow || combo.keyCode == kVK_RightArrow {
-            return "预览里切换文件"
+        // 不带修饰键的面板按键（#83：面板内快捷键可以是单个键）。
+        if combo.modifiers.isEmpty {
+            switch combo.keyCode {
+            case kVK_LeftArrow, kVK_RightArrow: return "选择卡片"
+            case kVK_UpArrow, kVK_DownArrow: return "在搜索框和卡片之间移动"
+            case kVK_Return, kVK_ANSI_KeypadEnter: return "粘贴"
+            case kVK_Escape: return "清空搜索或关闭面板"
+            case kVK_Space: return "预览"
+            default: break
+            }
+        }
+        if combo.modifiers == [.shift], combo.keyCode == kVK_Return || combo.keyCode == kVK_ANSI_KeypadEnter {
+            return "以纯文本粘贴"
         }
         return nil
     }
@@ -269,6 +291,8 @@ enum PanelKeymap {
     static func isUsedByPanel(_ combo: KeyCombo, shortcuts: [PanelShortcutAction: KeyCombo] = defaultShortcuts) -> Bool {
         if fixedShortcutTitle(for: combo) != nil { return true }
         if shortcuts.values.contains(combo) { return true }
+        // 不带 ⌘ ⌃ 的键会打字进搜索框或移动插入点（#83）；F 键除外。
+        if combo.modifiers.isDisjoint(with: [.command, .control]), !KeyNames.isFunctionKey(combo.keyCode) { return true }
         return false
     }
 

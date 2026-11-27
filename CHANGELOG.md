@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- New panel keys: ⌘← selects the first card and ⌘→ the last one, which in 历史 is the last entry of the whole history (or of the current search), not just the last card loaded so far. ⌥← and ⌥→ move one screen of cards back or forward, keeping the selected card in the same place on screen, and stop at the ends. The list jumps straight there instead of scrolling card by card. While the search field has text, these keys still move the insertion point; while a preview of several files is open, ⌥← and ⌥→ still switch files. All four can be re-recorded under 面板内快捷键 on the 通用 page of the settings window. Jumping to the end only reads the last 200 entries, and scrolling or moving back reads more as needed, so ⌘→ costs the same in a 5,000-entry history as in a 300-entry one. Scrolling or moving past the last loaded card in 历史 now also loads more, where before the list stopped at the newest 200 entries. (#90)
+- Shortcuts can be a single key with no modifiers, such as F5 or V, or a key with only ⇧. A single-key global shortcut catches that key in every app, so it no longer types; a single-letter panel shortcut runs its command in the panel instead of typing into the search field. Clashes with another shortcut, a fixed panel key (now including ←, →, ↑, ↓, ↩︎, esc and space) or an enabled system shortcut are still rejected. Because esc and ⌫ can now be recorded, the recorder has 取消 and 清除 buttons next to it while recording; clicking outside the window also cancels. (#83)
+- 自动清除历史 on the 历史 page of the settings window has a new 1 天前的 option, between 永不 and 7 天前的, for keeping only the last day of history. Entries in a Pinboard and pinned-to-top entries are still kept, and settings chosen before stay as they are. (#84)
+
+### Changed
+
+- The panel keys for switching between 历史 and the Pinboards are now ⌘[ and ⌘] instead of ⌘← and ⌘→, and they work while the search field has text. If you changed them before, your keys stay; if a key you recorded for another panel command is the new default of one of the new commands, yours wins and the new command starts with no shortcut. (#90)
+- Esc is shown as Esc instead of ⎋ in shortcut labels.
+
 ## [0.3.1] - 2026-11-21
 
 ### Changed

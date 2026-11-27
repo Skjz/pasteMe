@@ -187,13 +187,44 @@ import Testing
         #expect(action(escape, searching) == .run(.closePreview))
     }
 
-    @Test func commandArrowsSwitchTabsLikeArrowsSelectCards() {
+    /// #90：⌘[ ⌘] 切换标签，搜索框里有文字时也能用（没有编辑文字的含义）。
+    @Test func commandBracketsSwitchTabsEvenWhileSearching() {
+        let commandLeftBracket = PanelKey(keyCode: kVK_ANSI_LeftBracket, command: true, characters: "[")
+        let commandRightBracket = PanelKey(keyCode: kVK_ANSI_RightBracket, command: true, characters: "]")
+        #expect(action(commandLeftBracket, Self.onCards) == .run(.switchTab(by: -1)))
+        #expect(action(commandRightBracket, Self.searchEmpty) == .run(.switchTab(by: 1)))
+        #expect(action(commandRightBracket, Self.searching) == .run(.switchTab(by: 1)))
+    }
+
+    /// #90：⌘← ⌘→ 到第一张、最后一张，⌥← ⌥→ 翻一屏；搜索框里有文字时交给搜索框移动插入点，和 ← → 一样。
+    @Test func commandAndOptionArrowsJumpLikeArrowsSelectCards() {
         let commandLeft = PanelKey(keyCode: kVK_LeftArrow, command: true, characters: "\u{F702}")
         let commandRight = PanelKey(keyCode: kVK_RightArrow, command: true, characters: "\u{F703}")
-        #expect(action(commandLeft, Self.onCards) == .run(.switchTab(by: -1)))
-        #expect(action(commandRight, Self.searchEmpty) == .run(.switchTab(by: 1)))
-        // 搜索框里有文字时，⌘← ⌘→ 把插入点移到行首、行尾。
-        #expect(action(commandLeft, Self.searching) == .passThrough)
+        let optionLeft = PanelKey(keyCode: kVK_LeftArrow, option: true, characters: "\u{F702}")
+        let optionRight = PanelKey(keyCode: kVK_RightArrow, option: true, characters: "\u{F703}")
+        #expect(action(commandLeft, Self.onCards) == .run(.selectFirst))
+        #expect(action(commandRight, Self.onCards) == .run(.selectLast))
+        #expect(action(optionLeft, Self.onCards) == .run(.movePage(by: -1)))
+        #expect(action(optionRight, Self.onCards) == .run(.movePage(by: 1)))
+        #expect(action(commandRight, Self.searchEmpty) == .run(.selectLast))
+        for key in [commandLeft, commandRight, optionLeft, optionRight] {
+            #expect(action(key, Self.searching) == .passThrough)
+        }
+    }
+
+    /// #83：面板内快捷键录成单个字母后，面板里按它执行命令，搜索框里有文字时也不再打进去。
+    @Test func aSingleLetterPanelShortcutRunsInsteadOfTyping() {
+        var shortcuts = PanelKeymap.defaultShortcuts
+        shortcuts[.nextTab] = KeyCombo(keyCode: kVK_ANSI_Q, modifiers: [])
+        let q = PanelKey(keyCode: kVK_ANSI_Q, characters: "q")
+        #expect(PanelKeymap.action(for: q, in: Self.onCards, shortcuts: shortcuts) == .run(.switchTab(by: 1)))
+        #expect(PanelKeymap.action(for: q, in: Self.searching, shortcuts: shortcuts) == .run(.switchTab(by: 1)))
+        // 输入法组字时仍然交给输入法。
+        var composing = Self.searching
+        composing.composing = true
+        #expect(PanelKeymap.action(for: q, in: composing, shortcuts: shortcuts) == .passThrough)
+        // 没录成快捷键的字母照样打进搜索框。
+        #expect(action(q, Self.onCards) == .focusSearchThenPassThrough)
     }
 
     @Test func commandLettersPinCreateEditShowInHistoryAndConvert() {

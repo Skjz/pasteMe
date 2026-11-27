@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import Observation
 import PasteMeCore
 
@@ -230,20 +229,19 @@ final class SettingsModel {
         }
     }
 
-    /// 录制时按下的键：esc 取消，⌫ 清除，其余的检查后保存。不能用时写明原因，接着录。
+    /// 录制时点了「清除」：这一项不再有快捷键。
+    func clearRecordingShortcut() {
+        switch recordingTarget {
+        case .global(let action): finishRecording(action, saving: nil)
+        case .panel(let action): finishPanelRecording(action, saving: nil)
+        case nil: break
+        }
+    }
+
+    /// 录制时按下的键，检查后保存。不能用时写明原因，接着录。任何键都当作要录的键（#83），esc 和 ⌫ 也是：
+    /// 取消和清除用录制框旁边的按钮，或者点到窗口外面取消。
     func recordKey(_ combo: KeyCombo) {
         guard let target = recordingTarget else { return }
-        if combo.modifiers.isEmpty, combo.keyCode == kVK_Escape {
-            cancelRecording()
-            return
-        }
-        if combo.modifiers.isEmpty, combo.keyCode == kVK_Delete || combo.keyCode == kVK_ForwardDelete {
-            switch target {
-            case .global(let action): finishRecording(action, saving: nil)
-            case .panel(let action): finishPanelRecording(action, saving: nil)
-            }
-            return
-        }
         switch target {
         case .global(let action):
             if let problem = ShortcutRules.problem(with: combo, for: action, current: shortcuts, isReservedBySystem: isReservedBySystem) {
