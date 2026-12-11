@@ -553,6 +553,15 @@ final class PanelController: NSObject, NSWindowDelegate, NSDraggingSource {
             model.open()
         case .previewFile(let offset):
             preview.showFile(by: offset)
+        case .selectFirst:
+            model.selectFirst()
+            model.focus = .cards
+        case .selectLast:
+            model.selectLast()
+            model.focus = .cards
+        case .movePage(let offset):
+            model.movePage(by: offset)
+            model.focus = .cards
         }
     }
 

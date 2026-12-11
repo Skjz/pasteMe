@@ -51,8 +51,10 @@ import PasteMeCore
         #expect(GlobalAction.panel.defaultCombo.keyCode == kVK_ANSI_V)
         #expect(GlobalAction.pasteDecoded.defaultCombo.keyCode == kVK_ANSI_V)
         #expect(GlobalAction.pasteStack.defaultCombo.keyCode == kVK_ANSI_C)
-        #expect(PanelShortcutAction.previousTab.defaultCombo.keyCode == kVK_LeftArrow)
-        #expect(PanelShortcutAction.nextTab.defaultCombo.keyCode == kVK_RightArrow)
+        #expect(PanelShortcutAction.previousTab.defaultCombo.keyCode == kVK_ANSI_LeftBracket)
+        #expect(PanelShortcutAction.nextTab.defaultCombo.keyCode == kVK_ANSI_RightBracket)
+        #expect(PanelShortcutAction.firstCard.defaultCombo.keyCode == kVK_LeftArrow)
+        #expect(PanelShortcutAction.lastCard.defaultCombo.keyCode == kVK_RightArrow)
         #expect(PanelShortcutAction.showConversions.defaultCombo.keyCode == kVK_ANSI_T)
         #expect(Self.optionCommandK.modifierMask == [.option, .command])
         // 大写锁定和 fn 不算修饰键。
@@ -124,23 +126,58 @@ import PasteMeCore
         #expect(model.shortcutNotes[.panel] == nil)
     }
 
-    @Test func escapeCancelsAndDeleteClears() {
+    /// 录制时 esc 和 ⌫ 也是要录的键（#83），取消和清除用按钮。
+    @Test func escapeAndDeleteAreRecordedAndButtonsCancelOrClear() {
+        let escape = KeyCombo(keyCode: kVK_Escape, modifiers: [])
+        let delete = KeyCombo(keyCode: kVK_Delete, modifiers: [])
         model.toggleRecording(.pause)
-        model.recordKey(KeyCombo(keyCode: kVK_Escape, modifiers: []))
-        #expect(settings.shortcut(for: .pause) == GlobalAction.pause.defaultCombo)
+        model.recordKey(escape)
+        #expect(settings.shortcut(for: .pause) == escape)
         #expect(model.recordingShortcut == nil && recording == [true, false])
 
+        model.toggleRecording(.pasteStack)
+        model.recordKey(delete)
+        #expect(settings.shortcut(for: .pasteStack) == delete)
+
+        // 再点一次录制框是取消。
         model.toggleRecording(.pause)
-        model.recordKey(KeyCombo(keyCode: kVK_Delete, modifiers: []))
+        model.toggleRecording(.pause)
+        #expect(settings.shortcut(for: .pause) == escape && model.recordingShortcut == nil)
+
+        model.toggleRecording(.pause)
+        model.clearRecordingShortcut()
         #expect(settings.shortcut(for: .pause) == nil)
-        #expect(model.shortcuts[.pause] == nil)
+        #expect(model.shortcuts[.pause] == nil && model.recordingShortcut == nil)
+    }
+
+    /// 单个键、只加 ⇧ 的组合都能录成全局快捷键（#83）。F 键不会打字，没有提醒；字母会打进搜索框，有提醒。
+    @Test func singleKeysAreSaved() {
+        let f5 = KeyCombo(keyCode: kVK_F5, modifiers: [])
+        model.toggleRecording(.panel)
+        model.recordKey(f5)
+        #expect(settings.shortcut(for: .panel) == f5)
+        #expect(model.shortcutNotes[.panel] == nil)
+        #expect(f5.symbol(character: Self.usLayout) == "F5")
+
+        let v = KeyCombo(keyCode: kVK_ANSI_V, modifiers: [])
+        model.toggleRecording(.panel)
+        model.recordKey(v)
+        #expect(settings.shortcut(for: .panel) == v)
+        #expect(model.shortcutNotes[.panel] == .init(text: "面板打开时会覆盖面板内的功能", isProblem: false))
+        #expect(v.symbol(character: Self.usLayout) == "V")
+
+        let shiftK = KeyCombo(keyCode: kVK_ANSI_K, modifiers: [.shift])
+        model.toggleRecording(.pause)
+        model.recordKey(shiftK)
+        #expect(settings.shortcut(for: .pause) == shiftK)
+        #expect(shiftK.symbol(character: Self.usLayout) == "⇧K")
+        #expect(KeyCombo(keyCode: kVK_Space, modifiers: []).symbol(character: Self.usLayout) == "空格")
+        #expect(KeyCombo(keyCode: kVK_Escape, modifiers: []).symbol(character: Self.usLayout) == "Esc")
     }
 
     @Test func badCombosAreExplainedAndRecordingGoesOn() {
         model.toggleRecording(.panel)
 
-        model.recordKey(KeyCombo(keyCode: kVK_ANSI_K, modifiers: [.shift]))
-        #expect(model.shortcutNotes[.panel] == .init(text: "至少包含 ⌘、⌃ 或 ⌥", isProblem: true))
         model.recordKey(GlobalAction.pasteStack.defaultCombo)
         #expect(model.shortcutNotes[.panel]?.text == "和「开启或退出 Paste Stack」的快捷键相同")
 
@@ -153,12 +190,46 @@ import PasteMeCore
         #expect(model.shortcutNotes[.panel] == nil)
     }
 
-    @Test func systemShortcutsCannotBeRecorded() {
+    /// 和系统快捷键相同时先说明、接着录；用户点「仍然使用」才保存，面板内快捷键也一样。
+    @Test func systemShortcutsAreSavedOnlyWhenTheUserAccepts() {
         let commandSpace = KeyCombo(keyCode: kVK_Space, modifiers: [.command])
         model.isReservedBySystem = { $0 == commandSpace }
         model.toggleRecording(.panel)
         model.recordKey(commandSpace)
-        #expect(model.shortcutNotes[.panel]?.text == "系统已经用了这个组合")
+        #expect(model.shortcutNotes[.panel] == .init(text: SettingsModel.systemConflictNote, isProblem: true))
+        #expect(model.systemConflict == .init(target: .global(.panel), combo: commandSpace))
+        #expect(settings.shortcut(for: .panel) == GlobalAction.panel.defaultCombo)
+        #expect(model.recordingShortcut == .panel)
+
+        // 接着按了别的键：不再等这一个。
+        model.recordKey(Self.optionCommandK)
+        #expect(model.systemConflict == nil && settings.shortcut(for: .panel) == Self.optionCommandK)
+
+        model.toggleRecording(.panel)
+        model.recordKey(commandSpace)
+        model.acceptSystemConflict()
+        #expect(settings.shortcut(for: .panel) == commandSpace && model.recordingShortcut == nil)
+        #expect(model.shortcutNotes[.panel] == .init(text: SettingsModel.acceptedSystemConflictNote, isProblem: false))
+
+        // 取消录制时也不再等。
+        model.toggleRecording(.pause)
+        model.recordKey(commandSpace)
+        #expect(model.shortcutNotes[.pause]?.text == "和「呼出或收起面板」的快捷键相同" && model.systemConflict == nil)
+        model.cancelRecording()
+
+        model.toggleRecording(.previousTab)
+        let commandTab = KeyCombo(keyCode: kVK_Tab, modifiers: [.command])
+        model.isReservedBySystem = { $0 == commandTab }
+        model.recordKey(commandTab)
+        #expect(model.systemConflict?.target == .panel(.previousTab))
+        model.cancelRecording()
+        #expect(model.systemConflict == nil && settings.shortcut(for: .previousTab) == PanelShortcutAction.previousTab.defaultCombo)
+
+        model.toggleRecording(.previousTab)
+        model.recordKey(commandTab)
+        model.acceptSystemConflict()
+        #expect(settings.shortcut(for: .previousTab) == commandTab)
+        #expect(model.panelShortcutNotes[.previousTab]?.isProblem == false)
     }
 
     @Test func aPanelKeyIsSavedWithAWarning() {
@@ -203,34 +274,44 @@ import PasteMeCore
         var panelChanges: [[PanelShortcutAction: KeyCombo]] = []
         model.onPanelShortcutChange = { panelChanges.append($0) }
 
-        let commandLeftBracket = KeyCombo(keyCode: kVK_ANSI_LeftBracket, modifiers: [.command])
-        let commandRightBracket = KeyCombo(keyCode: kVK_ANSI_RightBracket, modifiers: [.command])
+        let controlShiftTab = KeyCombo(keyCode: kVK_Tab, modifiers: [.control, .shift])
+        let controlTab = KeyCombo(keyCode: kVK_Tab, modifiers: [.control])
         let commandC = KeyCombo(keyCode: kVK_ANSI_C, modifiers: [.command])
 
         model.toggleRecording(.previousTab)
         #expect(model.recordingPanelShortcut == .previousTab)
 
-        // 录成面板占用的 ⌘C：提示冲突，不保存，继续录制。
+        // 录成面板占用的 ⌘C、单按的 ←、↩：提示冲突，不保存，继续录制。
+        model.recordKey(KeyCombo(keyCode: kVK_LeftArrow, modifiers: []))
+        #expect(model.panelShortcutNotes[.previousTab] == .init(text: "和面板里的「选择卡片」快捷键相同", isProblem: true))
+        model.recordKey(KeyCombo(keyCode: kVK_Return, modifiers: []))
+        #expect(model.panelShortcutNotes[.previousTab] == .init(text: "和面板里的「粘贴」快捷键相同", isProblem: true))
+        // `@` 候选列表开着时 Tab 先给候选列表（Codex 第二轮审计）。
+        model.recordKey(KeyCombo(keyCode: kVK_Tab, modifiers: []))
+        #expect(model.panelShortcutNotes[.previousTab] == .init(text: "和面板里的「选中候选项」快捷键相同", isProblem: true))
         model.recordKey(commandC)
         #expect(model.panelShortcutNotes[.previousTab] == .init(text: "和面板里的「拷贝」快捷键相同", isProblem: true))
+        // ⌘← 是「选中第一张卡片」的（#90）。
+        model.recordKey(PanelShortcutAction.firstCard.defaultCombo)
+        #expect(model.panelShortcutNotes[.previousTab]?.text == "和「选中第一张卡片」的快捷键相同")
         #expect(settings.shortcut(for: .previousTab) == PanelShortcutAction.previousTab.defaultCombo)
         #expect(model.recordingPanelShortcut == .previousTab)
 
-        // 录成 ⌘[、⌘] 和 ⌥T。
+        // 录成 ⌃⇧Tab、⌃Tab 和 ⌥T。
         let optionT = KeyCombo(keyCode: kVK_ANSI_T, modifiers: [.option])
-        model.recordKey(commandLeftBracket)
+        model.recordKey(controlShiftTab)
         model.toggleRecording(.nextTab)
-        model.recordKey(commandRightBracket)
+        model.recordKey(controlTab)
         model.toggleRecording(.showConversions)
         model.recordKey(optionT)
-        #expect(settings.shortcut(for: .previousTab) == commandLeftBracket)
-        #expect(settings.shortcut(for: .nextTab) == commandRightBracket)
+        #expect(settings.shortcut(for: .previousTab) == controlShiftTab)
+        #expect(settings.shortcut(for: .nextTab) == controlTab)
         #expect(settings.shortcut(for: .showConversions) == optionT)
-        #expect(panelChanges.last == [
-            .previousTab: commandLeftBracket,
-            .nextTab: commandRightBracket,
-            .showConversions: optionT,
-        ])
+        var expected = PanelKeymap.defaultShortcuts
+        expected[.previousTab] = controlShiftTab
+        expected[.nextTab] = controlTab
+        expected[.showConversions] = optionT
+        #expect(panelChanges.last == expected)
 
         // 录成和全局快捷键相同的组合时保存并给出提醒。
         model.toggleRecording(.nextTab)
@@ -241,7 +322,7 @@ import PasteMeCore
             isProblem: false
         ))
 
-        // 恢复默认后回到 ⌘←、⌘→、⌘T。
+        // 恢复默认后回到 ⌘[、⌘]、⌘T。
         model.resetShortcut(.previousTab)
         model.resetShortcut(.nextTab)
         model.resetShortcut(.showConversions)

@@ -19,6 +19,7 @@ public enum PanelRepeatAction: String, CaseIterable, Sendable {
 /// 自动清除多久以前的历史（#34）。只清除不在 Pinboard 里的条目，按最后一次使用的时间算。
 public enum HistoryRetention: String, CaseIterable, Sendable {
     case never
+    case day
     case week
     case month
     case quarter
@@ -28,6 +29,7 @@ public enum HistoryRetention: String, CaseIterable, Sendable {
     public var days: Int? {
         switch self {
         case .never: nil
+        case .day: 1
         case .week: 7
         case .month: 30
         case .quarter: 90
@@ -60,6 +62,13 @@ public struct Settings {
     public var cursorStyle: CursorStyle {
         get { defaults.string(forKey: Key.cursorStyle).flatMap(CursorStyle.init(rawValue:)) ?? .breathe }
         nonmutating set { defaults.set(newValue.rawValue, forKey: Key.cursorStyle) }
+    }
+
+    /// 面板和浮动窗口用 Liquid Glass 背景（#91，macOS 26 起）。默认 true；关掉后是不透明的背景，
+    /// 窗口后面的内容不用实时模糊、折射，渲染开销小一些。
+    public var usesLiquidGlass: Bool {
+        get { defaults.object(forKey: Key.usesLiquidGlass) as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: Key.usesLiquidGlass) }
     }
 
     /// 面板开着时再按呼出快捷键的行为（#70）。默认切换到下一个 Pinboard，老用户升级后行为不变。
@@ -144,8 +153,18 @@ public struct Settings {
     }
 
     /// 面板内快捷键（#69）。没改过时是默认值，清除了是 nil。存的值认不出来时也按默认值处理。
+    ///
+    /// 没改过的命令跟着新版本的默认值走（#90 把切换标签从 ⌘← ⌘→ 改成了 ⌘[ ⌘]）。用户给别的命令录过的组合正好是
+    /// 这个默认值时，用户的设置优先，这个命令没有快捷键。
     public func shortcut(for action: PanelShortcutAction) -> KeyCombo? {
-        readShortcut(forKey: Key.panelShortcut(action), defaultCombo: action.defaultCombo)
+        if defaults.object(forKey: Key.panelShortcut(action)) == nil {
+            let taken = PanelShortcutAction.allCases.contains { other in
+                other != action && defaults.object(forKey: Key.panelShortcut(other)) != nil
+                    && readShortcut(forKey: Key.panelShortcut(other), defaultCombo: other.defaultCombo) == action.defaultCombo
+            }
+            if taken { return nil }
+        }
+        return readShortcut(forKey: Key.panelShortcut(action), defaultCombo: action.defaultCombo)
     }
 
     /// 改成 `combo`；传 nil 是清除。
@@ -179,6 +198,50 @@ public struct Settings {
         nonmutating set { defaults.set(newValue, forKey: Key.checksForUpdates) }
     }
 
+    /// 自动安装更新（#86）：自动检查查到能安装的新版本时，在后台下载、验签，等 Mac 空闲时装好并重新打开。
+    /// 默认 false：替换应用、重新打开要用户自己同意。只有打开了 `checksForUpdates` 时才起作用。
+    public var installsUpdatesAutomatically: Bool {
+        get { defaults.bool(forKey: Key.installsUpdatesAutomatically) }
+        nonmutating set { defaults.set(newValue, forKey: Key.installsUpdatesAutomatically) }
+    }
+
+    /// 自动安装时签名对不上或安装包里的应用不对的版本（#86）。不再自动试它，用户手动检查时照样提示。
+    public var refusedAutoInstallVersion: String? {
+        get { defaults.string(forKey: Key.refusedAutoInstallVersion) }
+        nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallVersion) }
+    }
+
+    /// 自动安装被拒绝的版本还没有给用户看警告（#86）：等用户回来时弹，中间退出了下次打开接着等。
+    public var pendingRefusalWarning: Bool {
+        get { defaults.bool(forKey: Key.pendingRefusalWarning) }
+        nonmutating set { defaults.set(newValue, forKey: Key.pendingRefusalWarning) }
+    }
+
+    /// 被拒绝的原因：安装包里的应用哪里不对。nil 是签名对不上。
+    public var refusedAutoInstallReason: String? {
+        get { defaults.string(forKey: Key.refusedAutoInstallReason) }
+        nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallReason) }
+    }
+
+    /// 查到的、还没安装也没跳过的新版本（#85）。`Updater.available` 只在内存里，重启后据此马上再查一次，
+    /// 菜单栏的圆点不会消失一天。
+    public var availableUpdateVersion: String? {
+        get { defaults.string(forKey: Key.availableUpdateVersion) }
+        nonmutating set { defaults.set(newValue, forKey: Key.availableUpdateVersion) }
+    }
+
+    /// 已经用 Toast 说过「可以更新了」的版本：同一个版本只说一次。
+    public var notifiedUpdateVersion: String? {
+        get { defaults.string(forKey: Key.notifiedUpdateVersion) }
+        nonmutating set { defaults.set(newValue, forKey: Key.notifiedUpdateVersion) }
+    }
+
+    /// 自动安装换应用前正在用的版本（#86）。新版本启动时读到它，说一声「已更新到」，然后清掉。
+    public var updatedFromVersion: String? {
+        get { defaults.string(forKey: Key.updatedFromVersion) }
+        nonmutating set { defaults.set(newValue, forKey: Key.updatedFromVersion) }
+    }
+
     /// 上一次成功检查更新的时间，没查过为 nil。
     public var lastUpdateCheck: Date? {
         get { defaults.object(forKey: Key.lastUpdateCheck) as? Date }
@@ -207,6 +270,7 @@ public struct Settings {
     private enum Key {
         static let showDuringScreenSharing = "showDuringScreenSharing"
         static let cursorStyle = "cursorStyle"
+        static let usesLiquidGlass = "usesLiquidGlass"
         static let panelRepeatAction = "panelRepeatAction"
         static let appAliases = "appAliases"
         static let pasteImagesAsFiles = "pasteImagesAsFiles"
@@ -219,6 +283,13 @@ public struct Settings {
         static let checksForUpdates = "checksForUpdates"
         static let lastUpdateCheck = "lastUpdateCheck"
         static let skippedUpdateVersion = "skippedUpdateVersion"
+        static let installsUpdatesAutomatically = "installsUpdatesAutomatically"
+        static let refusedAutoInstallVersion = "refusedAutoInstallVersion"
+        static let updatedFromVersion = "updatedFromVersion"
+        static let pendingRefusalWarning = "pendingRefusalWarning"
+        static let availableUpdateVersion = "availableUpdateVersion"
+        static let notifiedUpdateVersion = "notifiedUpdateVersion"
+        static let refusedAutoInstallReason = "refusedAutoInstallReason"
         static let accessibilityRequirement = "accessibilityRequirement"
 
         static func shortcut(_ action: GlobalAction) -> String {

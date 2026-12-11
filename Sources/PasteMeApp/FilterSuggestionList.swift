@@ -113,17 +113,30 @@ struct FilterSuggestionList: View {
 }
 
 /// 候选列表的背景（#41）：macOS 26 起是 Liquid Glass，玻璃自带边缘和阴影；之前是毛玻璃材质加描边和阴影。
+/// 跟着面板换（#91，`WindowBackground.style`）：关掉 Liquid Glass 后是不透明的窗口背景色加描边和阴影。
+/// 候选列表每次打字都重新出现，读一次当时的样式就够，不用监听。
 private struct SuggestionListBackground: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10)
-        if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: shape)
-        } else {
-            content
-                .background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(Color.primary.opacity(0.1)))
-                .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+        switch WindowBackground.effectiveStyle {
+        case .glass:
+            if #available(macOS 26, *) {
+                content.glassEffect(.regular, in: shape)
+            } else {
+                framed(content, shape: shape, fill: AnyShapeStyle(.regularMaterial))
+            }
+        case .material:
+            framed(content, shape: shape, fill: AnyShapeStyle(.regularMaterial))
+        case .opaque:
+            framed(content, shape: shape, fill: AnyShapeStyle(Color(nsColor: .windowBackgroundColor)))
         }
+    }
+
+    private func framed(_ content: Content, shape: RoundedRectangle, fill: AnyShapeStyle) -> some View {
+        content
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.1)))
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
     }
 }
 

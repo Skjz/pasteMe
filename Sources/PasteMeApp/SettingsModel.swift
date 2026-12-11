@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import Observation
 import PasteMeCore
 
@@ -40,12 +39,14 @@ final class SettingsModel {
     private(set) var pasteImagesAsFiles = false
     private(set) var copyEditedToClipboard = true
     private(set) var cursorStyle = CursorStyle.breathe
+    private(set) var usesLiquidGlass = true
     private(set) var panelRepeatAction = PanelRepeatAction.cyclePinboard
     private(set) var fileApp = OpenApp.systemDefault
     private(set) var folderApp = OpenApp.systemDefault
     private(set) var linkPreviewMode = LinkPreviewMode.off
     private(set) var historyRetention = HistoryRetention.never
     private(set) var checksForUpdates = true
+    private(set) var installsUpdatesAutomatically = false
     private(set) var pendingRetention: PendingRetention?
     /// 等用户确认的清空历史，值是会保留下来的 Pinboard 条目数。
     private(set) var pendingClear: Int?
@@ -67,6 +68,12 @@ final class SettingsModel {
     private(set) var panelShortcuts: [PanelShortcutAction: KeyCombo] = [:]
     /// 正在录制哪一项快捷键。
     private(set) var recordingTarget: RecordingTarget?
+    /// 录下的组合和系统快捷键相同，等用户决定要不要仍然使用。
+    struct SystemConflict: Equatable {
+        let target: RecordingTarget
+        let combo: KeyCombo
+    }
+    private(set) var systemConflict: SystemConflict?
     private(set) var shortcutNotes: [GlobalAction: ShortcutNote] = [:]
     private(set) var panelShortcutNotes: [PanelShortcutAction: ShortcutNote] = [:]
 
@@ -92,6 +99,8 @@ final class SettingsModel {
     @ObservationIgnored var onImagesAsFilesChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onCopyEditedChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onCursorStyleChange: (CursorStyle) -> Void = { _ in }
+    /// 打开或关掉了 Liquid Glass 背景（#91）：已经建好的窗口立刻换背景。
+    @ObservationIgnored var onLiquidGlassChange: (Bool) -> Void = { _ in }
     @ObservationIgnored var onPanelRepeatActionChange: (PanelRepeatAction) -> Void = { _ in }
     /// 改了面板内的快捷键（#69）：通知面板立即按新组合响应。
     @ObservationIgnored var onPanelShortcutChange: ([PanelShortcutAction: KeyCombo]) -> Void = { _ in }
@@ -103,12 +112,16 @@ final class SettingsModel {
     @ObservationIgnored var onCheckForUpdates: () -> Void = {}
     /// 打开了自动检查更新：到时间了就马上查一次。
     @ObservationIgnored var onAutoUpdateChange: () -> Void = {}
+    /// 打开或关掉了自动安装更新（#86）。
+    @ObservationIgnored var onAutoInstallChange: (Bool) -> Void = { _ in }
     /// 换了自动清除的期限：按新的期限马上清除一次。
     @ObservationIgnored var onRetentionChange: () -> Void = {}
     /// 开始（true）或结束（false）录制快捷键：录制时先注销 PasteMe 自己的全局快捷键，结束后按设置重新注册。
     @ObservationIgnored var onShortcutRecording: (Bool) -> Void = { _ in }
     /// 不在录制时改了快捷键（恢复默认）：按设置重新注册。
     @ObservationIgnored var onShortcutChange: () -> Void = {}
+    /// 有多少个不在 Pinboard 里、没置顶、早于这个时间的条目（`ClipStore.unpinnedCount(before:)`）。测试换掉它，模拟数据库出错。
+    @ObservationIgnored lazy var countUnpinned: (Date) throws -> Int = { [store] in try store.unpinnedCount(before: $0) }
     /// 系统设置「键盘快捷键」里打开着这个组合（`SystemShortcuts`）。
     @ObservationIgnored var isReservedBySystem: (KeyCombo) -> Bool = { _ in false }
     /// 启动时或上次注册时没注册上的快捷键（`GlobalShortcuts.failed`）。
@@ -132,12 +145,14 @@ final class SettingsModel {
         pasteImagesAsFiles = settings.pasteImagesAsFiles
         copyEditedToClipboard = settings.copyEditedToClipboard
         cursorStyle = settings.cursorStyle
+        usesLiquidGlass = settings.usesLiquidGlass
         panelRepeatAction = settings.panelRepeatAction
         fileApp = settings.fileApp
         folderApp = settings.folderApp
         linkPreviewMode = settings.linkPreviewMode
         historyRetention = settings.historyRetention
         checksForUpdates = settings.checksForUpdates
+        installsUpdatesAutomatically = settings.installsUpdatesAutomatically
         reloadShortcuts()
         shortcutNotes = [:]
         panelShortcutNotes = [:]
@@ -177,6 +192,14 @@ final class SettingsModel {
         if on { onAutoUpdateChange() }
     }
 
+    /// 自动安装更新（#86）只有打开了自动检查时才能打开，视图里这时是灰的，这里也不接受。
+    func setInstallsUpdatesAutomatically(_ on: Bool) {
+        guard !on || checksForUpdates else { return }
+        settings.installsUpdatesAutomatically = on
+        installsUpdatesAutomatically = on
+        onAutoInstallChange(on)
+    }
+
     func checkForUpdates() {
         onCheckForUpdates()
     }
@@ -209,12 +232,14 @@ final class SettingsModel {
         case .panel(let action): panelShortcutNotes[action] = nil
         }
         recordingTarget = target
+        systemConflict = nil
         if !wasRecording { onShortcutRecording(true) }
     }
 
     func cancelRecording() {
         guard let target = recordingTarget else { return }
         recordingTarget = nil
+        systemConflict = nil
         clearTemporaryProblem(for: target)
         onShortcutRecording(false)
     }
@@ -230,24 +255,33 @@ final class SettingsModel {
         }
     }
 
-    /// 录制时按下的键：esc 取消，⌫ 清除，其余的检查后保存。不能用时写明原因，接着录。
+    /// 录制时点了「清除」：这一项不再有快捷键。
+    func clearRecordingShortcut() {
+        switch recordingTarget {
+        case .global(let action): finishRecording(action, saving: nil)
+        case .panel(let action): finishPanelRecording(action, saving: nil)
+        case nil: break
+        }
+    }
+
+    /// 录制时按下的键，检查后保存。不能用时写明原因，接着录。任何键都当作要录的键（#83），esc 和 ⌫ 也是：
+    /// 取消和清除用录制框旁边的按钮，或者点到窗口外面取消。
+    ///
+    /// 和 PasteMe 自己别的功能、面板里写死的按键相同时不保存：两个功能抢一个键，总有一个用不了。
+    /// 和系统快捷键相同时由用户决定：先说明，放进 `systemConflict`，用户点「仍然使用」（`acceptSystemConflict`）才保存，
+    /// 也可以接着按别的键。
     func recordKey(_ combo: KeyCombo) {
         guard let target = recordingTarget else { return }
-        if combo.modifiers.isEmpty, combo.keyCode == kVK_Escape {
-            cancelRecording()
-            return
-        }
-        if combo.modifiers.isEmpty, combo.keyCode == kVK_Delete || combo.keyCode == kVK_ForwardDelete {
-            switch target {
-            case .global(let action): finishRecording(action, saving: nil)
-            case .panel(let action): finishPanelRecording(action, saving: nil)
-            }
-            return
-        }
+        systemConflict = nil
         switch target {
         case .global(let action):
-            if let problem = ShortcutRules.problem(with: combo, for: action, current: shortcuts, isReservedBySystem: isReservedBySystem) {
+            if let problem = ShortcutRules.problem(with: combo, for: action, current: shortcuts, isReservedBySystem: { _ in false }) {
                 shortcutNotes[action] = ShortcutNote(text: problem, isProblem: true)
+                return
+            }
+            if isReservedBySystem(combo) {
+                shortcutNotes[action] = ShortcutNote(text: Self.systemConflictNote, isProblem: true)
+                systemConflict = SystemConflict(target: target, combo: combo)
                 return
             }
             finishRecording(action, saving: combo)
@@ -257,15 +291,39 @@ final class SettingsModel {
                 for: action,
                 current: panelShortcuts,
                 fixedTitle: PanelKeymap.fixedShortcutTitle(for:),
-                isReservedBySystem: isReservedBySystem
+                isReservedBySystem: { _ in false }
             )
             if let problem {
                 panelShortcutNotes[action] = ShortcutNote(text: problem, isProblem: true)
                 return
             }
+            if isReservedBySystem(combo) {
+                panelShortcutNotes[action] = ShortcutNote(text: Self.systemConflictNote, isProblem: true)
+                systemConflict = SystemConflict(target: target, combo: combo)
+                return
+            }
             finishPanelRecording(action, saving: combo)
         }
     }
+
+    /// 录下的组合和系统快捷键相同，用户点了「仍然使用」：照样保存，提醒可能被系统先拦下。
+    func acceptSystemConflict() {
+        guard let conflict = systemConflict, conflict.target == recordingTarget else { return }
+        systemConflict = nil
+        let note = ShortcutNote(text: Self.acceptedSystemConflictNote, isProblem: false)
+        switch conflict.target {
+        case .global(let action):
+            finishRecording(action, saving: conflict.combo)
+            // 注册失败的提示更要紧，不盖掉它。
+            if shortcutNotes[action]?.isProblem != true { shortcutNotes[action] = note }
+        case .panel(let action):
+            finishPanelRecording(action, saving: conflict.combo)
+            if panelShortcutNotes[action] == nil { panelShortcutNotes[action] = note }
+        }
+    }
+
+    static let systemConflictNote = "系统已经用了这个组合"
+    static let acceptedSystemConflictNote = "和系统快捷键相同，可能被系统先拦下"
 
     /// 恢复默认。默认的组合已经给了另一个功能时不恢复，写明原因。
     func resetShortcut(_ action: GlobalAction) {
@@ -357,6 +415,12 @@ final class SettingsModel {
         onCursorStyleChange(style)
     }
 
+    func setUsesLiquidGlass(_ on: Bool) {
+        settings.usesLiquidGlass = on
+        usesLiquidGlass = on
+        onLiquidGlassChange(on)
+    }
+
     func setPanelRepeatAction(_ action: PanelRepeatAction) {
         settings.panelRepeatAction = action
         panelRepeatAction = action
@@ -407,9 +471,18 @@ final class SettingsModel {
     // MARK: - 历史
 
     /// 换成更短的期限、马上就要删掉条目时，先放进 `pendingRetention` 等确认：删除不能撤销。
+    /// 数不出要删多少条时（数据库出错）不换期限：不然没确认就开始删，数据库恢复后下一次清理就会删掉条目。
     func chooseRetention(_ retention: HistoryRetention) {
         guard retention != historyRetention else { return }
-        if let cutoff = retention.cutoff(), let count = try? store.unpinnedCount(before: cutoff), count > 0 {
+        guard let cutoff = retention.cutoff() else { return applyRetention(retention) }
+        let count: Int
+        do {
+            count = try countUnpinned(cutoff)
+        } catch {
+            NSLog("PasteMe: 数不出要清除的条目，没有换自动清除的期限：\(error)")
+            return
+        }
+        if count > 0 {
             pendingRetention = PendingRetention(retention: retention, count: count)
         } else {
             applyRetention(retention)

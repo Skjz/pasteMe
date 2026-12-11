@@ -167,6 +167,17 @@ final class HistoryModel {
     /// 「在历史里查看」时加一（#80），视图据此不带动画、立刻把选中的卡片放到屏幕中间。
     /// 不能只靠选中项变化：从搜索结果里查看的通常就是当时选中的那张，选中项没变，视图不会滚。
     private(set) var jumpToSelectionCount = 0
+    /// ⌘← ⌘→ ⌥← ⌥→ 跳过去以后（#90），视图不带动画地把 `id` 这张卡片滚到 `edge` 那一边，长距离也不逐张滚过去。
+    /// `serial` 每次加一：选中项没变（例如已经在第一张）时也要滚。
+    struct ScrollJump: Equatable {
+        let id: Int64
+        let edge: HorizontalEdge
+        let serial: Int
+    }
+    private(set) var scrollJump: ScrollJump?
+    /// 一屏能完整显示几张卡片（#90），`HistoryView` 按卡片列表的宽度算出（`HistoryView.cardsPerScreen`）。
+    /// ⌥← ⌥→ 一次跳这么多张。只有翻页时读它，视图不跟着它重新计算。
+    @ObservationIgnored var cardsPerPage = 1
     /// 鼠标所在的卡片，显示置顶按钮用（#77）。只有置顶按钮读它，鼠标移动时卡片列表不重新计算。
     private(set) var hoveredCardID: Int64?
     /// 鼠标所在的置顶按钮。按钮有一大半伸在卡片外面，鼠标移到那里时卡片收到移出，按钮还要留着。
@@ -246,6 +257,14 @@ final class HistoryModel {
     /// `historyLimit` 加上它，否则置顶满 200 条后新复制的内容在「历史」里就看不到了；按全库的置顶数加，
     /// 搜索时会多读被筛掉的置顶条数那么多的普通条目。
     @ObservationIgnored private var pinnedCount = 0
+    /// ⌘→ 以后只读出了结果末尾的一段（#90）：从第 `windowStart` 条（从 0 开始，置顶的也算）起，读 `windowLength` 条。
+    /// 为 0 时从头读，读多少由 `historyLimit` 决定。几千条的历史整个读出来要几十毫秒（缩略图都要读），
+    /// 所以跳到末尾只读最后 `defaultLimit` 条，往前滚动、移动时再往前接着读（`readEarlier`）。
+    @ObservationIgnored private var windowStart = 0
+    @ObservationIgnored private var windowLength = 0
+    /// `items` 就是按现在的 `windowStart` 读出来的这一段。刚换了偏移量、还没读过时为 false，重读时不用旧的列表对位置
+    /// （见 `fetchItems`）。
+    @ObservationIgnored private var windowIsCurrent = false
     private static let defaultLimit = 200
     /// 为了让某一条出现在列表里放大读取条数时，在它后面再多读的条数。
     private static let revealMargin = 100
@@ -327,6 +346,16 @@ final class HistoryModel {
         return symbols.joined(separator: " ") + " 切换标签"
     }
 
+    /// 面板提示条里的跳转按键（#90），例如 `"⌘← ⌘→ 首尾   ⌥← ⌥→ 翻页"`；都清除了时为 nil。
+    var jumpShortcutHint: String? {
+        let pairs: [(PanelShortcutAction, PanelShortcutAction, String)] = [(.firstCard, .lastCard, "首尾"), (.previousPage, .nextPage, "翻页")]
+        let parts = pairs.compactMap { first, second, title -> String? in
+            let symbols = [first, second].compactMap { tabSwitchShortcuts[$0]?.symbol }
+            return symbols.isEmpty ? nil : symbols.joined(separator: " ") + " " + title
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "   ")
+    }
+
     /// 没有搜索词，也没有筛选条件。
     var searchIsEmpty: Bool { query.isEmpty && !filters.isActive }
 
@@ -400,7 +429,7 @@ final class HistoryModel {
         query = ""
         filters = PanelFilters()
         resetting = false
-        historyLimit = Self.defaultLimit
+        resetWindow()
         gaps = []
         finishedGaps = []
         reload()
@@ -497,7 +526,7 @@ final class HistoryModel {
         shortcutKeysGeneration += 1
         shortcutKeysHeld = false
         pinboardID = nil
-        historyLimit = Self.defaultLimit
+        resetWindow()
         draggingID = nil
         reorderPending = false
         // 上次收起面板时鼠标可能停在卡片上，没收到移出。
@@ -525,7 +554,7 @@ final class HistoryModel {
     private func reloadUnlessResetting() {
         guard !resetting else { return }
         // 为了让某一条出现在结果里放大的读取条数只对当时的搜索有效。
-        historyLimit = Self.defaultLimit
+        resetWindow()
         gaps = []
         finishedGaps = []
         reload()
@@ -535,13 +564,37 @@ final class HistoryModel {
         apply(fetchItems())
     }
 
+    /// 回到从头读、读平常的条数。
+    private func resetWindow() {
+        historyLimit = Self.defaultLimit
+        windowStart = 0
+        windowLength = 0
+        windowIsCurrent = false
+    }
+
     /// 按 `base`（不给时是 `currentQuery`）读列表，读取条数按当前的 `historyLimit` 和命中的置顶条数重新算。
     private func fetchItems(_ base: ClipQuery? = nil) -> [ClipItem] {
         do {
             // 查询条件只构造一次：「今天」「昨天」这类筛选每次构造都读一次时钟，数置顶和读列表各构造一次的话，
             // 两次可能落在午夜两边，数的是一天、读的是另一天。
             var query = base ?? currentQuery
-            if pinboardID == nil {
+            if pinboardID == nil, windowStart > 0, windowIsCurrent, let start = try anchoredStart(matching: query),
+               start != windowStart {
+                // 只读了末尾一段时，面板开着又记下了新条目、再次复制了某一条、置顶变了：前面的条数变了，这一段错开了。
+                // 偏移量跟着选中的条目走，它在这一段里的位置不变；不然选中的条目掉出去，回车、⌘⌫ 会作用到别的条目上。
+                // 选中的条目被挪到了最前面（又复制了一次）时回到从头读，它还是选中的。
+                if start <= 0 {
+                    historyLimit = max(Self.defaultLimit, windowLength)
+                    windowStart = 0
+                    windowLength = 0
+                } else {
+                    windowStart = start
+                }
+            }
+            if pinboardID == nil, windowStart > 0 {
+                query.offset = windowStart
+                query.limit = windowLength
+            } else if pinboardID == nil {
                 pinnedCount = try store.pinnedToTopCount(matching: query)
                 query.limit = historyLimit + pinnedCount
             }
@@ -552,9 +605,29 @@ final class HistoryModel {
         }
     }
 
-    private func apply(_ newItems: [ClipItem]) {
+    /// 只读了末尾一段时，按选中的条目（它被删掉了就按这一段的第一条）现在的位置，算出这一段该从哪里开始。
+    /// 两条都查不到时为 nil，偏移量不变。
+    private func anchoredStart(matching query: ClipQuery) throws -> Int? {
+        var anchors: [(id: Int64, index: Int)] = []
+        if let selectedID, let index = items.firstIndex(where: { $0.id == selectedID }) {
+            anchors.append((selectedID, index))
+        }
+        if let first = items.first { anchors.append((first.id, 0)) }
+        for anchor in anchors {
+            if let position = try store.position(of: anchor.id, matching: query) {
+                return position - anchor.index
+            }
+        }
+        return nil
+    }
+
+    /// `selecting` 在新列表里时直接选中它，不先退回第一张：选中项变一次，预览开着时也只读一次内容。
+    private func apply(_ newItems: [ClipItem], selecting preferred: Int64? = nil) {
         items = newItems
-        if !items.contains(where: { $0.id == selectedID }) {
+        windowIsCurrent = windowStart > 0
+        if let preferred, items.contains(where: { $0.id == preferred }) {
+            selectedID = preferred
+        } else if !items.contains(where: { $0.id == selectedID }) {
             selectedID = items.first?.id
         }
         // 正在编辑标题的卡片不在列表里了（例如换了筛选条件），输入框也没了：按保存处理。
@@ -578,9 +651,173 @@ final class HistoryModel {
 
     func moveSelection(by offset: Int) {
         guard !items.isEmpty else { return }
-        let current = items.firstIndex { $0.id == selectedID } ?? 0
+        var current = items.firstIndex { $0.id == selectedID } ?? 0
+        if current + offset >= items.count { readMore(through: current + offset) }
+        // 只读了末尾一段、往前移出了已读部分（#90）：往前接着读。前面多了几百张卡片，视图直接把选中的卡片放到左边，
+        // 不从原来的位置滚过去。
+        if current + offset < 0, readEarlier(-(current + offset)) {
+            current = items.firstIndex { $0.id == selectedID } ?? 0
+            let next = max(current + offset, 0)
+            selectedID = items[next].id
+            jump(to: items[next].id, edge: .leading)
+            return
+        }
         let next = min(max(current + offset, 0), items.count - 1)
         selectedID = items[next].id
+    }
+
+    // MARK: - 跳到开头、末尾，翻一屏（#90）
+
+    /// ⌘←：选中第一张卡片，列表直接回到最前面。之前为了 ⌘→、翻页多读的部分不再留着，回到平常的读取条数。
+    func selectFirst() {
+        if pinboardID == nil, windowStart > 0 || historyLimit != Self.defaultLimit {
+            resetWindow()
+            let newItems = fetchItems()
+            apply(newItems, selecting: newItems.first?.id)
+        }
+        guard let first = items.first else { return }
+        selectedID = first.id
+        jump(to: first.id, edge: .leading)
+    }
+
+    /// ⌘→：选中整个列表的最后一张。「历史」是分批读的，要读到整个历史（或当前搜索结果）的最后一条，
+    /// 不是已经读出来的最后一张；只读末尾的 `defaultLimit` 条。
+    func selectLast() {
+        if pinboardID == nil, let total = try? store.count(matching: currentQuery), total > windowStart + items.count {
+            let start = max(0, total - Self.defaultLimit)
+            if start == 0 {
+                // 总数里也有置顶的条目，按它放大 `historyLimit` 会多读几条不存在的行，不要紧。
+                historyLimit = max(historyLimit, total)
+            } else {
+                windowStart = start
+                windowLength = total - start
+                windowIsCurrent = false
+            }
+            let newItems = fetchItems()
+            apply(newItems, selecting: newItems.last?.id)
+        }
+        guard let last = items.last else { return }
+        selectedID = last.id
+        jump(to: last.id, edge: .trailing)
+    }
+
+    /// ⌥← ⌥→：选中的卡片往前、往后移一屏能完整显示的张数，到了开头或末尾就停住。翻到已读部分的一头时接着读。
+    /// 选中的卡片在屏幕上的格子不变，整屏一起翻过去。
+    func movePage(by direction: Int) {
+        guard !items.isEmpty, direction != 0 else { return }
+        let step = max(1, cardsPerPage)
+        var current = items.firstIndex { $0.id == selectedID } ?? 0
+        let slot = min(max(current - firstVisibleCard, 0), step - 1)
+        // 多读一屏的余量：翻过去以后屏幕上就有已读部分的最后一张时，它的出现在刚跳过去的 0.3 秒里不算
+        // （`cardAppeared`），之后它一直在屏幕上，不会再报出现，改用触控板往后滚就会停在那里。
+        let reach = 2 * step + 1
+        if direction > 0, current + reach >= items.count { readMore(through: current + reach) }
+        if direction < 0, current - reach < 0, readEarlier(reach - current) {
+            current = items.firstIndex { $0.id == selectedID } ?? 0
+        }
+        let target = min(max(current + direction * step, 0), items.count - 1)
+        let firstShown = min(max(target - slot, 0), items.count - 1)
+        selectedID = items[target].id
+        jump(to: items[firstShown].id, edge: .leading)
+    }
+
+    /// 卡片列表滚到了已读部分的一头（#90）：往后滚到最后一张时接着往后读；只读了末尾一段、往前滚到第一张时接着往前读，
+    /// 原来的第一张留在左边，不跟着多出来的卡片跑到后面去。
+    func cardAppeared(_ id: Int64) {
+        // 刚跳过去时，列表可能先在原来的滚动位置上排一次，那里的卡片会报出现；往前接着读以后也一样。
+        // 这时不读，不然 ⌘→ 以后会一段一段地一直往前读到开头。
+        guard ProcessInfo.processInfo.systemUptime - lastJump > Self.jumpSettleTime else { return }
+        if id == items.last?.id {
+            readMore(through: items.count)
+        } else if id == items.first?.id, readEarlier(Self.defaultLimit) {
+            jump(to: id, edge: .leading)
+        }
+    }
+
+    private func jump(to id: Int64, edge: HorizontalEdge) {
+        scrollJump = ScrollJump(id: id, edge: edge, serial: (scrollJump?.serial ?? 0) + 1)
+        lastJump = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// 上一次跳过去的时间（`systemUptime`），见 `cardAppeared`。
+    @ObservationIgnored private var lastJump: TimeInterval = 0
+    private static let jumpSettleTime: TimeInterval = 0.3
+
+    /// 「历史」里后面还有没读出来的：接着往后读，让第 `index` 条（从 0 开始）也读出来，再多读 `revealMargin` 条，
+    /// 至少 `defaultLimit` 条。只读新的这一段，已经读出来的不重读。已经读到底时什么都不变。
+    private func readMore(through index: Int) {
+        guard pinboardID == nil else { return }
+        let expected = windowStart > 0 ? windowLength : historyLimit + pinnedCount
+        guard items.count >= expected else { return }
+        let count = max(Self.defaultLimit, index - items.count + 1 + Self.revealMargin)
+        guard let more = fetchSlice(from: windowStart + items.count, count: count), !more.isEmpty else { return }
+        if windowStart > 0 { windowLength += more.count } else { historyLimit += more.count }
+        apply(items + more)
+    }
+
+    /// 只读了末尾一段时往前接着读至少 `count` 条（不少于 `defaultLimit`）。读到开头后回到从头读。没有可读的时返回 false。
+    private func readEarlier(_ count: Int) -> Bool {
+        guard pinboardID == nil, windowStart > 0 else { return false }
+        let start = max(0, windowStart - max(count, Self.defaultLimit))
+        // 读失败时什么都不变：不然没读到的这一段被记成读过了，之后再往前读会跳过它。
+        guard let earlier = fetchSlice(from: start, count: windowStart - start) else { return false }
+        windowLength += windowStart - start
+        windowStart = start
+        if start == 0 {
+            historyLimit = max(Self.defaultLimit, windowLength)
+            windowLength = 0
+        }
+        apply(earlier + items)
+        return true
+    }
+
+    /// 当前结果里从第 `start` 条起的 `count` 条，去掉已经在列表里的：面板开着时可能刚记下了新的条目，后面的都往后挪了一位。
+    /// 读失败时为 nil。
+    private func fetchSlice(from start: Int, count: Int) -> [ClipItem]? {
+        var query = currentQuery
+        query.offset = start
+        query.limit = count
+        let known = Set(items.map(\.id))
+        do {
+            return try store.items(matching: query).filter { !known.contains($0.id) }
+        } catch {
+            NSLog("PasteMe: 读取历史失败：\(error)")
+            return nil
+        }
+    }
+
+    /// 让 `id` 这一条出现在列表里并选中，列表直接把它放到屏幕中间（#90）。只读了末尾一段、它在这一段外面时，
+    /// 回到从头读或只读它附近的一段；它被当前的搜索、筛选排除时，先清空搜索和筛选，和「在历史里查看」一样。
+    /// Pinboard 整个读出来，不用找。撤销删除放回的、⌘N 新建的条目用它，不然选中的条目不在列表里，
+    /// 回车、⌘⌫ 会作用到列表的第一张上。
+    private func reveal(_ id: Int64) {
+        guard !items.contains(where: { $0.id == id }) else {
+            selectedID = id
+            return
+        }
+        if pinboardID == nil {
+            var position = try? store.position(of: id, matching: currentQuery)
+            if position == nil {
+                resetting = true
+                query = ""
+                filters = PanelFilters()
+                resetting = false
+                gaps = []
+                finishedGaps = []
+                position = try? store.position(of: id, matching: currentQuery)
+            }
+            if let position, position >= Self.defaultLimit {
+                windowStart = position - Self.revealMargin
+                windowLength = 2 * Self.revealMargin
+                windowIsCurrent = false
+            } else {
+                resetWindow()
+            }
+            let newItems = fetchItems()
+            apply(newItems, selecting: id)
+        }
+        selectedID = id
+        jumpToSelectionCount += 1
     }
 
     // MARK: - 标签和 Pinboard
@@ -591,7 +828,7 @@ final class HistoryModel {
         commitTitle()
         finishReordering()
         self.pinboardID = pinboardID
-        historyLimit = Self.defaultLimit
+        resetWindow()
         forgetRemovals()
         reload()
         selectedID = items.first?.id
@@ -696,6 +933,11 @@ final class HistoryModel {
         // 被截掉的选中项一定没置顶：名次减去排在前面的置顶条数，就是它在普通条目里排第几，和 `historyLimit` 一样只数普通条目。
         if pinboardID == nil, let selectedID, !newItems.contains(where: { $0.id == selectedID }),
            let position = try? store.position(of: selectedID, matching: query) {
+            // 只读了末尾一段时（#90）选中的条目被置顶到了最前面，或者取消置顶后排到了这一段前面：回到从头读。
+            if windowStart > 0 {
+                resetWindow()
+                pinnedCount = (try? store.pinnedToTopCount(matching: query)) ?? 0
+            }
             historyLimit = max(historyLimit, position - pinnedCount + Self.revealMargin)
             newItems = fetchItems(query)
         }
@@ -831,6 +1073,7 @@ final class HistoryModel {
         resetting = false
         pinboardID = nil
         forgetRemovals()
+        resetWindow()
         historyLimit = max(Self.defaultLimit, unpinnedRank + Self.revealMargin)
         reload()
         selectedID = item.id
@@ -906,9 +1149,11 @@ final class HistoryModel {
         if input.fileSize > Self.largeFileSize {
             onNotice("正在计算 \(algorithm.title)…", "number")
         }
+        runningConversions += 1
         return Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) { try algorithm.digest(of: input) }.result
             guard let self else { return }
+            defer { self.runningConversions -= 1 }
             do {
                 try self.record(try result.get())
             } catch {
@@ -917,6 +1162,10 @@ final class HistoryModel {
             }
         }
     }
+
+    /// 还在后台算的哈希。收起面板以后也可能还在算，结果算完才记进历史；自动安装更新（#86）这时不重启。
+    @ObservationIgnored private var runningConversions = 0
+    var isBusy: Bool { runningConversions > 0 }
 
     /// 超过这么大的文件，开始计算时先提示一下，几个 GB 的文件要算好几秒。
     private static let largeFileSize = 200 * 1024 * 1024
@@ -1003,7 +1252,8 @@ final class HistoryModel {
                 try store.pin(id, to: pinboardID)
             }
             reload()
-            selectedID = id
+            // 只读了末尾一段（#90）或者有搜索、筛选时，新条目可能不在列表里：找到它、跳过去。
+            reveal(id)
             if copyEditedToClipboard, let created = try store.item(id: id) {
                 onCopy(created)
             }
@@ -1299,7 +1549,8 @@ final class HistoryModel {
             // 消失动画还没播完时，卡片回到自己的空位上，其他卡片不用让位。
             gaps.removeAll { $0.id == id }
             reload()
-            selectedID = id
+            // 只读了末尾一段时（#90），放回的条目可能在这一段外面：找到它、跳过去。
+            reveal(id)
         }
         finishedGaps.remove(id)
         // 置顶换位置的动画还在播放时卡片直接出现，和删除时一样。

@@ -264,14 +264,27 @@ public final class ClipStore {
         } else {
             sql += ", NULL FROM clips"
         }
-        if let filter = query.filter {
-            sql += " WHERE " + filter.clause
-            values += filter.values
-        }
         // SQLite 里 NULL 最小，DESC 时排在最后，所以没置顶的条目在置顶的后面。
-        sql += " ORDER BY " + (query.pinboardID == nil ? "pinned_top_at DESC, " : "pin.sort_order, ")
-            + "created_at DESC, clips.id DESC LIMIT ?"
+        let order = " ORDER BY " + (query.pinboardID == nil ? "pinned_top_at DESC, " : "pin.sort_order, ")
+            + "created_at DESC, clips.id DESC"
+        if query.offset > 0, query.pinboardID == nil {
+            // 跳过前面的行时先只取这一段的 id（#90）：排序时同一时间的几行要先放进临时的排序区，
+            // 直接 OFFSET 的话跳过的几千行连缩略图也要读一遍（5000 条的历史里要 20 ms，只取 id 不到 2 ms）。
+            sql += " WHERE clips.id IN (SELECT clips.id FROM clips"
+            if let filter = query.filter {
+                sql += " WHERE " + filter.clause
+                values += filter.values
+            }
+            sql += order + " LIMIT ? OFFSET ?)" + order
+        } else {
+            if let filter = query.filter {
+                sql += " WHERE " + filter.clause
+                values += filter.values
+            }
+            sql += order + " LIMIT ? OFFSET ?"
+        }
         values.append(.int(Int64(query.limit)))
+        values.append(.int(Int64(query.offset)))
 
         let statement = try db.prepare(sql, values)
         var items: [ClipItem] = []
@@ -754,6 +767,23 @@ public final class ClipStore {
             [.double(date.timeIntervalSince1970)]
         )
         return db.changes
+    }
+
+    /// `query` 的结果一共有多少条，不看 `limit`。Pinboard 里按 `pinboardID` 数。
+    public func count(matching query: ClipQuery) throws -> Int {
+        var sql = "SELECT count(*) FROM clips"
+        var values: [SQLValue] = []
+        if let pinboardID = query.pinboardID {
+            sql += " JOIN pinboard_items AS pin ON pin.clip_id = clips.id AND pin.pinboard_id = ?"
+            values.append(.int(pinboardID))
+        }
+        if let filter = query.filter {
+            sql += " WHERE " + filter.clause
+            values += filter.values
+        }
+        let statement = try db.prepare(sql, values)
+        guard try statement.step() else { return 0 }
+        return Int(statement.int(0))
     }
 
     public func count() throws -> Int {

@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import SwiftUI
 import Testing
@@ -73,19 +74,6 @@ import PasteMeCore
         #expect(requests == 1 && updater.available == nil)
     }
 
-    @Test func releaseNotesHaveNoLinks() throws {
-        // 弹窗出现在验签之前，发布说明里的链接一点就会打开（file:// 也行）。
-        let view = Updater.notesView("**新功能**：下载 [这个](file:///Applications/Calculator.app) 或 https://evil.test")
-        let text = try #require((view as? NSScrollView)?.documentView as? NSTextView)
-        let storage = try #require(text.textStorage)
-        #expect(storage.string == "新功能：下载 这个 或 https://evil.test")
-        var links = 0
-        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
-            if value != nil { links += 1 }
-        }
-        #expect(links == 0)
-    }
-
     static let steps: [Updater.InstallStep?] = [
         .downloading(received: 0, total: nil),
         .downloading(received: 1_200_000, total: 3_033_655),
@@ -143,5 +131,574 @@ import PasteMeCore
         await updater.checking?.value
         #expect(settings.lastUpdateCheck == nil)
         #expect(updater.available == nil)
+    }
+
+    // MARK: - 菜单栏的圆点（#85）
+
+    @Test func theBadgeFollowsTheAvailableVersionAndGoesAwayWhenSkipped() async {
+        let updater = makeUpdater()
+        var changes = 0
+        updater.onBadgeChange = { changes += 1 }
+        #expect(!updater.showsBadge)
+        updater.checkIfDue()
+        await updater.checking?.value
+        #expect(updater.showsBadge && changes == 1)
+
+        updater.skip(UpdaterTests.release("0.2.0"))
+        #expect(!updater.showsBadge && changes == 2)
+        #expect(settings.skippedUpdateVersion == "0.2.0")
+    }
+
+    @Test func theIconShowsPauseAndUpdateTogether() {
+        let states = [
+            StatusIcon.State(paused: false, pasteStack: false, updateAvailable: false),
+            StatusIcon.State(paused: true, pasteStack: false, updateAvailable: false),
+            StatusIcon.State(paused: false, pasteStack: false, updateAvailable: true),
+            StatusIcon.State(paused: true, pasteStack: true, updateAvailable: true),
+        ]
+        #expect(states.map(\.accessibilityDescription) == [
+            "PasteMe", "PasteMe：已暂停记录", "PasteMe：有新版本", "PasteMe：已暂停记录，有新版本",
+        ])
+        let images = states.map { StatusIcon.image(for: $0) }
+        #expect(images.allSatisfy { $0?.isTemplate == true })
+        #expect(Set(images.compactMap { $0.map(ObjectIdentifier.init) }).count == 4)
+        #expect(images[3]?.accessibilityDescription == "PasteMe：已暂停记录，有新版本")
+
+        // 圆点和斜杠真的画出来了：比较像素，不只是不同的对象（Codex 审计 PR #95）。
+        func pixels(_ image: NSImage?) -> Data? {
+            guard let image, let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 36, pixelsHigh: 36, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ) else { return nil }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            image.draw(in: NSRect(x: 0, y: 0, width: 36, height: 36))
+            NSGraphicsContext.restoreGraphicsState()
+            return rep.bitmapData.map { Data(bytes: $0, count: rep.bytesPerRow * 36) }
+        }
+        let drawn = images.map(pixels)
+        #expect(drawn.allSatisfy { $0 != nil })
+        #expect(Set(drawn.compactMap { $0 }).count == 4)
+        // 有圆点的右上角比没有的多了不透明的像素。
+        func topRightAlpha(_ data: Data?) -> Int {
+            guard let data else { return 0 }
+            let bytesPerRow = data.count / 36
+            var sum = 0
+            for row in 0..<6 { for column in 30..<36 { sum += Int(data[row * bytesPerRow + column * 4 + 3]) } }
+            return sum
+        }
+        #expect(topRightAlpha(drawn[2]) > topRightAlpha(drawn[0]))
+    }
+
+    // MARK: - 更新窗口（#88）
+
+    @Test func theWindowListsThreeChangesAndCountsTheRest() {
+        let items = (1...5).map { WhatsNew.Item(title: "第 \($0) 条") }
+        let changes = UpdateOfferContent.changes(WhatsNew(version: nil, items: items))
+        #expect(changes?.shown.map(\.title) == ["第 1 条", "第 2 条", "第 3 条"])
+        #expect(changes?.more == 2 && changes?.fixesOnly == false)
+        #expect(UpdateOfferContent.changes(WhatsNew(version: nil, items: []))?.fixesOnly == true)
+        #expect(UpdateOfferContent.changes(nil) == nil)
+        #expect(UpdateOfferContent.symbolName("pin") == "pin")
+        #expect(UpdateOfferContent.symbolName("not.a.real.symbol") == "circle.fill")
+        #expect(UpdateOfferContent.symbolName(nil) == "circle.fill")
+    }
+
+    @Test func theWindowSaysWhatInstallingWillDo() {
+        #expect(UpdateOfferContent.subtitle(current: AppVersion("0.3.1"), unavailableReason: nil)
+            == "你在用 0.3.1 · 装好后自动重新打开，授权不变")
+        #expect(UpdateOfferContent.subtitle(current: AppVersion("0.3.1"), unavailableReason: "PasteMe 不是从「应用程序」文件夹打开的")
+            == "PasteMe 不是从「应用程序」文件夹打开的，会下载安装包、核对签名后放进「下载」文件夹")
+        // 点了安装，同一个窗口换成进度。
+        #expect(!UpdateWindowContent.showsProgress(nil))
+        #expect(UpdateWindowContent.showsProgress(.downloading(received: 0, total: nil)))
+        #expect(UpdateWindowContent.showsProgress(.installing))
+    }
+
+    @Test func theOfferFitsOneScreenWithoutScrolling() {
+        let items = (1...8).map { _ in WhatsNew.Item(title: "一二三四五六七八九十一二三四五六", detail: String(repeating: "长", count: 30), symbol: "pin") }
+        let offer = UpdateOffer(
+            release: Self.release("0.4.0"), current: AppVersion("0.3.1"),
+            changes: WhatsNew(version: nil, items: items), unavailableReason: nil
+        )
+        let size = NSHostingView(rootView: UpdateOfferContent(offer: offer) { _ in }).fittingSize
+        #expect(size.width == UpdateOfferContent.width)
+        #expect(size.height < 400, "\(size)")
+    }
+
+    // MARK: - 自动安装（#86）
+
+    final class FakeInstall: @unchecked Sendable {
+        var downloads = 0
+        var installs = 0
+        var relaunches = 0
+        var downloadError: Error?
+        var installError: Error?
+        var unavailableReason: String?
+        var inApplications = true
+        /// 下载停在这里，直到测试放行。
+        var downloadGate: CheckedContinuation<Void, Never>?
+        var holdsDownload = false
+        /// 安装时调用，测试在这里改文件或者改空闲状态。
+        var duringInstall: @Sendable () -> Void = {}
+        var installDelay: TimeInterval = 0
+        let installFinished = Flag(false)
+        var lastDMG: URL?
+        var installedVersion: AppVersion?
+        /// 每次下载的版本，按开始的顺序。
+        var downloadedVersions: [AppVersion] = []
+    }
+
+    func makeAutoUpdater(_ fake: FakeInstall) -> Updater {
+        let actions = Updater.Actions(
+            download: { release, directory, _ in
+                fake.downloads += 1
+                fake.downloadedVersions.append(release.version)
+                if fake.holdsDownload {
+                    await withCheckedContinuation { fake.downloadGate = $0 }
+                }
+                if let error = fake.downloadError { throw error }
+                let file = directory.appendingPathComponent("PasteMe-\(release.version).dmg")
+                let data = Data("dmg \(release.version)".utf8)
+                try data.write(to: file)
+                fake.lastDMG = file
+                return VerifiedDownload(file: file, sha256: Data(SHA256.hash(data: data)))
+            },
+            install: { _, _ in
+                fake.installs += 1
+                fake.duringInstall()
+                if fake.installDelay > 0 { Thread.sleep(forTimeInterval: fake.installDelay) }
+                fake.installFinished.value = true
+                if let error = fake.installError { throw error }
+            },
+            inspect: { _, _ in },
+            whatsNew: { _ in nil },
+            relaunch: { _ in fake.relaunches += 1 },
+            unavailableReason: { fake.unavailableReason },
+            isInApplicationsFolder: { fake.inApplications },
+            installedVersion: { fake.installedVersion }
+        )
+        let updater = Updater(settings: settings, toast: Toast(), current: AppVersion("0.1.0"), variant: .release, actions: actions) { [unowned self] in
+            requests += 1
+            return reply
+        }
+        updater.idleCheckInterval = nil
+        return updater
+    }
+
+    func check(_ updater: Updater) async {
+        settings.lastUpdateCheck = nil
+        updater.checkIfDue()
+        await updater.checking?.value
+        await updater.autoTask?.value
+    }
+
+    @Test func withAutoInstallOffNothingIsDownloaded() async {
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        #expect(fake.downloads == 0 && updater.showsBadge)
+    }
+
+    @Test func aNewVersionIsDownloadedQuietlyAndInstalledWhenIdle() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        var idle = false
+        updater.isIdle = { idle }
+        await check(updater)
+        #expect(fake.downloads == 1 && updater.hasPendingInstall)
+        // 下载好了也不提示：没有圆点。
+        #expect(!updater.showsBadge)
+
+        // 面板开着、Paste Stack 开着、刚按过键时都不装。
+        updater.tick()
+        await updater.autoTask?.value
+        #expect(fake.installs == 0)
+
+        idle = true
+        updater.tick()
+        await updater.autoTask?.value
+        #expect(fake.installs == 1 && fake.relaunches == 1)
+        #expect(settings.updatedFromVersion == "0.1.0")
+        #expect(!updater.hasPendingInstall)
+
+        // 同一个版本不会再下一次。
+        #expect(fake.downloads == 1)
+    }
+
+    @Test func idleMeansEverythingClosedNothingRunningAndNoInputForAWhile() {
+        let long = Updater.idleThreshold
+        #expect(Updater.isIdle(panelVisible: false, pasteStackActive: false, busy: false, secondsSinceInput: long))
+        #expect(!Updater.isIdle(panelVisible: true, pasteStackActive: false, busy: false, secondsSinceInput: long))
+        #expect(!Updater.isIdle(panelVisible: false, pasteStackActive: true, busy: false, secondsSinceInput: long))
+        #expect(!Updater.isIdle(panelVisible: false, pasteStackActive: false, busy: true, secondsSinceInput: long))
+        #expect(!Updater.isIdle(panelVisible: false, pasteStackActive: false, busy: false, secondsSinceInput: long - 1))
+    }
+
+    /// 装的途中用户回来了：换好应用但不重启，等下次空闲。
+    @Test func aUserWhoComesBackDuringTheInstallIsNotInterrupted() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        let idle = Flag(true)
+        updater.isIdle = { idle.value }
+        fake.duringInstall = { idle.value = false }
+        await check(updater)
+        updater.tick()
+        await updater.autoTask?.value
+        #expect(fake.installs == 1 && fake.relaunches == 0 && updater.installedAwaitingRelaunch)
+        // 已经换好了，再查到同一版本也不提示。
+        await check(updater)
+        #expect(!updater.showsBadge && fake.downloads == 1)
+
+        idle.value = true
+        updater.tick()
+        #expect(fake.relaunches == 1)
+    }
+
+    @Test func neverIdleMeansInstallingOnQuit() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        await updater.installBeforeQuit()
+        #expect(fake.installs == 1 && fake.relaunches == 0)
+        #expect(settings.updatedFromVersion == "0.1.0")
+        #expect(!updater.hasPendingInstall)
+    }
+
+    /// 下载好以后关掉自动安装：丢掉安装包，退出时不装，回到普通的提示。
+    @Test func turningAutoInstallOffAfterTheDownloadInstallsNothing() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        updater.isIdle = { true }
+        await check(updater)
+        #expect(updater.hasPendingInstall)
+
+        settings.installsUpdatesAutomatically = false
+        await updater.installBeforeQuit()
+        updater.tick()
+        await updater.autoTask?.value
+        #expect(fake.installs == 0 && settings.updatedFromVersion == nil)
+        #expect(!updater.hasPendingInstall && updater.showsBadge)
+    }
+
+    @Test func cancellingTheAutomaticInstallDropsTheDownload() async throws {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        let dmg = try #require(fake.lastDMG)
+        updater.cancelAutomaticInstall()
+        #expect(!updater.hasPendingInstall && updater.showsBadge)
+        #expect(!FileManager.default.fileExists(atPath: dmg.path))
+    }
+
+    /// 下载还没完时跳过了这个版本：下载完以后不留着装。
+    @Test func skippingWhileDownloadingDropsTheDownload() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.holdsDownload = true
+        let updater = makeAutoUpdater(fake)
+        settings.lastUpdateCheck = nil
+        updater.checkIfDue()
+        await updater.checking?.value
+        while fake.downloadGate == nil { await Task.yield() }
+
+        updater.skip(Self.release("0.2.0"))
+        fake.downloadGate?.resume()
+        await updater.autoTask?.value
+        #expect(!updater.hasPendingInstall && !updater.showsBadge)
+        await updater.installBeforeQuit()
+        #expect(fake.installs == 0)
+    }
+
+    /// 从「下载」文件夹打开的副本虽然换得了，也不自动装，照旧提示。
+    @Test func aCopyOutsideTheApplicationsFolderGetsTheNotice() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.inApplications = false
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        #expect(fake.downloads == 0 && updater.showsBadge)
+    }
+
+    @Test func applicationsFolderMeansTheSystemOneOrTheUsersOwn() {
+        let home = URL(fileURLWithPath: "/Users/someone")
+        #expect(UpdateInstaller.isInApplicationsFolder(URL(fileURLWithPath: "/Applications/PasteMe.app"), home: home))
+        #expect(UpdateInstaller.isInApplicationsFolder(URL(fileURLWithPath: "/Users/someone/Applications/PasteMe.app"), home: home))
+        #expect(!UpdateInstaller.isInApplicationsFolder(URL(fileURLWithPath: "/Users/someone/Downloads/PasteMe.app"), home: home))
+        #expect(!UpdateInstaller.isInApplicationsFolder(URL(fileURLWithPath: "/Applications/Utilities/PasteMe.app"), home: home))
+    }
+
+    @Test func aMacThatCannotReplaceTheAppFallsBackToTheNotice() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.unavailableReason = "PasteMe 不是从「应用程序」文件夹打开的"
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        #expect(fake.downloads == 0 && updater.showsBadge)
+    }
+
+    /// 签名不对：不装、不重试，自动检查也不再提示这个版本；警告存进设置，等用户回来再弹。
+    @Test func aBadSignatureIsNotInstalledRetriedOrOffered() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.downloadError = UpdateError.badSignature
+        let updater = makeAutoUpdater(fake)
+        updater.userIsBack = { false }
+        await check(updater)
+        #expect(fake.installs == 0 && !updater.hasPendingInstall)
+        #expect(settings.refusedAutoInstallVersion == "0.2.0")
+        #expect(settings.pendingRefusalWarning && settings.refusedAutoInstallReason == nil)
+        #expect(!updater.showsBadge)
+        // 用户不在时不弹警告，下次打开也还记着。
+        updater.tick()
+        #expect(settings.pendingRefusalWarning)
+
+        await check(updater)
+        #expect(fake.downloads == 1 && !updater.showsBadge)
+    }
+
+    @Test func aWrongAppFoundOnQuitIsRemembered() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.installError = UpdateError.unexpectedApp("版本不是 0.2.0")
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        await updater.installBeforeQuit()
+        #expect(settings.refusedAutoInstallVersion == "0.2.0")
+        #expect(settings.pendingRefusalWarning && settings.refusedAutoInstallReason == "版本不是 0.2.0")
+        #expect(settings.updatedFromVersion == nil)
+    }
+
+    /// 等空闲时安装包被换过：安装前核对 SHA-256，对不上就不装，下次检查再试。
+    @Test func aDownloadChangedWhileWaitingIsNotInstalled() async throws {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        updater.isIdle = { true }
+        await check(updater)
+        try Data("something else".utf8).write(to: try #require(fake.lastDMG))
+        updater.tick()
+        await updater.autoTask?.value
+        #expect(fake.installs == 0 && fake.relaunches == 0)
+        #expect(settings.refusedAutoInstallVersion == nil && settings.updatedFromVersion == nil)
+        #expect(updater.showsBadge)
+    }
+
+    /// 退出时装得太久（挂载卡住）：最多等这么久就退出，不等安装做完。不量时间：并行跑测试时主线程上排队就要好几秒，
+    /// 改成看返回时安装还在做。
+    @Test func installingOnQuitGivesUpAfterTheTimeout() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.installDelay = 30
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        await updater.installBeforeQuit(timeout: 0.2)
+        #expect(fake.installs == 1 && !fake.installFinished.value)
+        // 装到哪一步不知道：留着「从哪个版本更新」，下次打开时版本没变就不会说「已更新到」。
+        #expect(settings.updatedFromVersion == "0.1.0")
+    }
+
+    @Test func networkFailuresShowTheBadgeAndTryAgainNextCheck() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.downloadError = URLError(.notConnectedToInternet)
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        #expect(updater.showsBadge && settings.refusedAutoInstallVersion == nil && !settings.pendingRefusalWarning)
+
+        fake.downloadError = nil
+        await check(updater)
+        #expect(fake.downloads == 2 && updater.hasPendingInstall)
+    }
+
+    @Test func skippedVersionsAreNotInstalled() async {
+        settings.installsUpdatesAutomatically = true
+        settings.skippedUpdateVersion = "0.2.0"
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        #expect(fake.downloads == 0)
+    }
+
+    /// 新版本启动时用户可能还不在电脑前：等用户回来再说「已更新到」，只说一次。说出来以前退出了，下次打开接着等。
+    @Test func theNewVersionSaysItWasUpdatedOnceTheUserIsBack() {
+        settings.updatedFromVersion = "0.0.9"
+        let updater = makeAutoUpdater(FakeInstall())
+        var back = false
+        updater.userIsBack = { back }
+        updater.resumeAfterLaunch()
+        #expect(updater.pendingAnnouncement == AppVersion("0.1.0"))
+        updater.tick()
+        #expect(updater.pendingAnnouncement != nil)
+        #expect(settings.updatedFromVersion == "0.0.9")
+
+        back = true
+        updater.tick()
+        #expect(updater.pendingAnnouncement == nil)
+        #expect(settings.updatedFromVersion == nil)
+
+        // 版本没变（退出时安装超时了）就不说。
+        settings.updatedFromVersion = "0.1.0"
+        updater.resumeAfterLaunch()
+        #expect(updater.pendingAnnouncement == nil)
+    }
+
+    // MARK: - Codex 第二轮审计（PR #95）
+
+    /// 等着装 0.2.0 的时候查到了 0.3.0：换成新的，不装旧的。
+    @Test func aNewerReleaseReplacesTheStagedOne() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        let old = fake.lastDMG
+        reply = Self.release("0.3.0")
+        await check(updater)
+        #expect(fake.downloadedVersions == [AppVersion("0.2.0")!, AppVersion("0.3.0")!])
+        #expect(updater.hasPendingInstall && !updater.showsBadge)
+        #expect(old.map { !FileManager.default.fileExists(atPath: $0.path) } == true)
+        // 同一个版本再查到不重下。
+        await check(updater)
+        #expect(fake.downloads == 2)
+    }
+
+    /// 等着装的时候用户自己装了一样新或更新的版本：不拿待装的换回去。
+    @Test func aNewerAppOnDiskIsNotReplaced() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        updater.isIdle = { true }
+        await check(updater)
+        fake.installedVersion = AppVersion("0.2.0")
+        updater.tick()
+        await updater.autoTask?.value
+        #expect(fake.installs == 0 && fake.relaunches == 0 && !updater.hasPendingInstall)
+        await updater.installBeforeQuit()
+        #expect(fake.installs == 0)
+    }
+
+    /// 下载途中关掉再打开自动安装：旧的下载晚完成时不会冲掉新的。
+    @Test func aCancelledDownloadFinishingLateChangesNothing() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.holdsDownload = true
+        let updater = makeAutoUpdater(fake)
+        settings.lastUpdateCheck = nil
+        updater.checkIfDue()
+        await updater.checking?.value
+        while fake.downloadGate == nil { await Task.yield() }
+        let first = fake.downloadGate
+        fake.downloadGate = nil
+
+        updater.cancelAutomaticInstall()
+        fake.holdsDownload = false
+        await check(updater)
+        #expect(updater.hasPendingInstall)
+        let staged = fake.lastDMG
+
+        first?.resume()
+        await Task.yield()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(updater.hasPendingInstall && updater.isAutoInstalling)
+        #expect(staged.map { FileManager.default.fileExists(atPath: $0.path) } == true)
+    }
+
+    /// 下载途中跳过了这个版本，下载又失败在签名上：不记拒绝、不弹警告。
+    @Test func aSkippedVersionThatFailsItsSignatureIsNotRefused() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.holdsDownload = true
+        fake.downloadError = UpdateError.badSignature
+        let updater = makeAutoUpdater(fake)
+        settings.lastUpdateCheck = nil
+        updater.checkIfDue()
+        await updater.checking?.value
+        while fake.downloadGate == nil { await Task.yield() }
+        updater.skip(Self.release("0.2.0"))
+        fake.downloadGate?.resume()
+        await updater.autoTask?.value
+        #expect(settings.refusedAutoInstallVersion == nil && !settings.pendingRefusalWarning)
+    }
+
+    /// 换好了、在等空闲重启时关掉了自动安装：不再重启。
+    @Test func turningAutoInstallOffWhileWaitingToRelaunchCancelsTheRelaunch() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        let idle = Flag(true)
+        updater.isIdle = { idle.value }
+        fake.duringInstall = { idle.value = false }
+        await check(updater)
+        updater.tick()
+        await updater.autoTask?.value
+        #expect(updater.installedAwaitingRelaunch)
+
+        settings.installsUpdatesAutomatically = false
+        updater.cancelAutomaticInstall()
+        idle.value = true
+        updater.tick()
+        #expect(fake.relaunches == 0)
+    }
+
+    /// 正在换应用时退出：等它做完再退出，不换到一半。
+    @Test func quittingWaitsForAnInstallInProgress() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.installDelay = 0.3
+        let updater = makeAutoUpdater(fake)
+        updater.isIdle = { false }
+        await check(updater)
+        updater.isIdle = { true }
+        updater.tick()
+        #expect(updater.needsTimeBeforeQuit && !updater.hasPendingInstall)
+        await updater.installBeforeQuit(timeout: 30)
+        #expect(fake.installFinished.value)
+    }
+
+    /// 同一个版本的「可以更新了」只说一次；查到的版本记进设置，重启后马上再查，不等一天（#85 的圆点不会消失）。
+    @Test func theAvailableVersionSurvivesARestart() async {
+        let updater = makeAutoUpdater(FakeInstall())
+        await check(updater)
+        #expect(settings.notifiedUpdateVersion == "0.2.0")
+        #expect(settings.availableUpdateVersion == "0.2.0")
+
+        let restarted = makeAutoUpdater(FakeInstall())
+        settings.lastUpdateCheck = Date()
+        let before = requests
+        restarted.resumeAfterLaunch()
+        await restarted.checking?.value
+        #expect(requests == before + 1 && restarted.showsBadge)
+
+        // 已经装上了（版本不比现在的新）就不查，清掉记录。
+        settings.availableUpdateVersion = "0.1.0"
+        let current = makeAutoUpdater(FakeInstall())
+        current.resumeAfterLaunch()
+        #expect(current.checking == nil && settings.availableUpdateVersion == nil)
+    }
+
+    /// 被拒绝的版本自动检查不进菜单，跳过以后圆点也去掉、记录也清掉。
+    @Test func skippingClearsTheRememberedVersion() async {
+        let updater = makeAutoUpdater(FakeInstall())
+        await check(updater)
+        updater.skip(Self.release("0.2.0"))
+        #expect(settings.availableUpdateVersion == nil && !updater.showsBadge)
+    }
+}
+
+/// 测试里在后台线程改、在主线程读的开关。
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Bool
+
+    init(_ value: Bool) { stored = value }
+
+    var value: Bool {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
     }
 }

@@ -10,7 +10,9 @@ import QuartzCore
 /// 每次记录两组数据后打印，最后打印中位数并退出。
 /// 再加上 `PASTEME_BENCH_DELETE=1` 时改为呼出面板后反复删除选中的卡片、再撤销，测颗粒动画和补位动画；
 /// `PASTEME_BENCH_MOVE=1` 时改为呼出面板后像按住方向键一样连续向右、再向左移动光标，测选中项变化时的重画；
-/// `PASTEME_BENCH_SEARCH=1` 时改为呼出面板后在搜索框里逐字打字、用输入法组字、再逐字删掉，测每次按键的耗时。
+/// `PASTEME_BENCH_SEARCH=1` 时改为呼出面板后在搜索框里逐字打字、用输入法组字、再逐字删掉，测每次按键的耗时；
+/// `PASTEME_BENCH_JUMP=1` 时改为呼出面板后反复按 ⌘→ 跳到整个历史的最后一条、连续往回移几格、再按 ⌘← 回到第一条（#90）。
+/// `PASTEME_BENCH_SEED=<条数>` 改变历史为空时填入多少条测试条目（默认 30）。
 /// - 主线程：display link 回调之间的间隔，以及 `show()` / `hide()` 本身的耗时。
 /// - 实际上屏：面板里一个 2×2 的 Metal 图层每帧提交一次，`presentedTime` 之间的空档就是用户看到的掉帧。
 @MainActor
@@ -38,6 +40,14 @@ enum PanelBenchmark {
 
     private static var measuresSearch: Bool {
         ProcessInfo.processInfo.environment["PASTEME_BENCH_SEARCH"] == "1"
+    }
+
+    private static var measuresJump: Bool {
+        ProcessInfo.processInfo.environment["PASTEME_BENCH_JUMP"] == "1"
+    }
+
+    private static var seedCount: Int {
+        ProcessInfo.processInfo.environment["PASTEME_BENCH_SEED"].flatMap(Int.init) ?? 30
     }
 
     /// 打字的间隔。连续打字时一个字大约 80 ms。按键按固定的节奏发出，不等上一次按键处理完：
@@ -69,7 +79,7 @@ enum PanelBenchmark {
         seedIfEmpty(store)
         var results: [String: [Sample]] = [:]
         let phases = measuresDelete ? ["delete", "undo"] : measuresMove ? ["right", "left"]
-            : measuresSearch ? SearchKey.phases : ["show", "hide"]
+            : measuresSearch ? SearchKey.phases : measuresJump ? ["end", "move", "start"] : ["show", "hide"]
 
         func measure(
             _ phase: String, for duration: Double = window, _ action: () -> Void,
@@ -126,6 +136,22 @@ enum PanelBenchmark {
                 }
                 return
             }
+            if measuresJump {
+                // 跳到末尾以后整个历史都在列表里，接着连续往回移动光标，看选中项变化时的重画是否也变慢。
+                measure("end", { model.selectLast() }) {
+                    print("jump: 跳到末尾后列表里有 \(model.items.count) 张卡片")
+                    after(0.3) {
+                        measure("move", for: moveWindow, { moveBurst(model, by: -1) }) {
+                            after(0.3) {
+                                measure("start", { model.selectFirst() }) {
+                                    after(0.3) { cycle(index + 1) }
+                                }
+                            }
+                        }
+                    }
+                }
+                return
+            }
             if measuresMove {
                 measure("right", for: moveWindow, { moveBurst(model, by: 1) }) {
                     after(0.3) {
@@ -146,7 +172,10 @@ enum PanelBenchmark {
         }
 
         // 等启动时的其他工作做完再开始。测删除和移动光标时先呼出面板，焦点放到卡片上，和按 ⌘⌫、← → 时一样。
-        if measuresDelete || measuresMove {
+        if measuresDelete || measuresMove || measuresJump {
+            if measuresJump, let count = try? store.count() {
+                print("jump: 历史有 \(count) 条")
+            }
             after(1.0) {
                 panel.show()
                 model.focus = .cards
@@ -324,11 +353,12 @@ enum PanelBenchmark {
             ("com.apple.Photos", "照片"),
         ].filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.0) != nil }
         guard !apps.isEmpty else { return }
-        let start = Date().addingTimeInterval(-3600)
-        for index in 0..<30 {
+        let count = seedCount
+        let start = Date().addingTimeInterval(-60 * Double(count))
+        for index in 0..<count {
             let app = apps[index % apps.count]
             let content: ClipContent
-            if index % 7 == 3, let image = gradientPNG(hue: Double(index) / 30) {
+            if index % 7 == 3, let image = gradientPNG(hue: Double(index) / Double(count)) {
                 content = ClipContent(kind: .image, image: image)
             } else if index % 5 == 1 || index == 28 {
                 content = ClipContent(kind: .link, text: "https://example.com/pasteme/bench/\(index)")

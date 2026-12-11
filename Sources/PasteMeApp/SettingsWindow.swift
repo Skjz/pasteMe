@@ -276,6 +276,9 @@ struct SettingsIcon: View {
 // MARK: - 分组
 
 /// 一页设置：可以滚动，分组之间留出间距。
+///
+/// 滚动的内容裁在滚动区域里：macOS 26 的 ScrollView 会把内容画到工具栏底下（滚动边缘效果），
+/// 我们的标题栏是透明的、里面还有页面标题，往上滚的分组会和标题叠在一起。
 struct SettingsScroll<Content: View>: View {
     @ViewBuilder let content: Content
 
@@ -288,6 +291,7 @@ struct SettingsScroll<Content: View>: View {
             .padding(.top, 1)
             .padding(.bottom, SettingsLayout.margin)
         }
+        .clipped()
     }
 }
 
@@ -394,7 +398,7 @@ private struct GeneralPage: View {
                     }
                 }
             }
-            SettingsGroup(title: "全局快捷键", footer: "点击后按下新组合；esc 取消，⌫ 清除。") {
+            SettingsGroup(title: "全局快捷键", footer: "点击后按下新组合，单个键也可以；单键会在所有应用里被拦下、不再输入字符。") {
                 ForEach(GlobalAction.allCases, id: \.self) { action in
                     if action != GlobalAction.allCases.first {
                         SettingsDivider()
@@ -406,7 +410,10 @@ private struct GeneralPage: View {
                             combo: model.shortcuts[action],
                             defaultCombo: action.defaultCombo,
                             recording: model.recordingShortcut == action,
+                            canAcceptConflict: model.systemConflict?.target == .global(action),
                             onToggle: { model.toggleRecording(action) },
+                            onAccept: model.acceptSystemConflict,
+                            onClear: model.clearRecordingShortcut,
                             onReset: { model.resetShortcut(action) }
                         )
                     }
@@ -424,7 +431,10 @@ private struct GeneralPage: View {
                             combo: model.panelShortcuts[action],
                             defaultCombo: action.defaultCombo,
                             recording: model.recordingPanelShortcut == action,
+                            canAcceptConflict: model.systemConflict?.target == .panel(action),
                             onToggle: { model.toggleRecording(action) },
+                            onAccept: model.acceptSystemConflict,
+                            onClear: model.clearRecordingShortcut,
                             onReset: { model.resetShortcut(action) }
                         )
                     }
@@ -435,18 +445,37 @@ private struct GeneralPage: View {
 }
 
 /// 一个可录制的快捷键按钮（#50、#69）：按钮上是现在的组合，点了开始录制，按键由 `SettingsWindow` 的事件监视器交给
-/// `SettingsModel.recordKey`。和默认值不同时旁边有「恢复默认」。
+/// `SettingsModel.recordKey`。录制时任何键都会被录下（#83），所以旁边放「清除」「取消」两个按钮，再点一次录制框也是取消。
+/// 录下的组合和系统快捷键相同时多一个「仍然使用」，由用户决定要不要。不在录制、和默认值不同时旁边有「恢复默认」。
 private struct ShortcutRecorderButton: View {
     let title: String
     let combo: KeyCombo?
     let defaultCombo: KeyCombo
     let recording: Bool
+    let canAcceptConflict: Bool
     let onToggle: () -> Void
+    let onAccept: () -> Void
+    let onClear: () -> Void
     let onReset: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            if !recording, combo != defaultCombo {
+            if recording, canAcceptConflict {
+                Button("仍然使用", action: onAccept)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .fixedSize()
+            }
+            if recording {
+                Button("清除", action: onClear)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .fixedSize()
+                Button("取消", action: onToggle)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .fixedSize()
+            } else if combo != defaultCombo {
                 Button("恢复默认", action: onReset)
                     .buttonStyle(.borderless)
                     .controlSize(.small)
@@ -477,6 +506,14 @@ private struct PanelPage: View {
                     }
                 }
                 .padding(11)
+            }
+            if #available(macOS 26, *) {
+                SettingsGroup(title: "背景", footer: "关掉后面板、预览和浮窗换成不透明的背景，不再实时模糊后面的内容，渲染开销更小。") {
+                    SettingsRow(title: "使用 Liquid Glass 背景") {
+                        Toggle("使用 Liquid Glass 背景", isOn: Binding(get: { model.usesLiquidGlass }, set: model.setUsesLiquidGlass))
+                            .labelsHidden()
+                    }
+                }
             }
             SettingsGroup(title: "呼出快捷键", footer: panelRepeatDetail) {
                 SettingsRow(title: "面板开着时再按") {
@@ -751,6 +788,15 @@ private struct AboutPage: View {
                         .labelsHidden()
                 }
                 SettingsDivider()
+                SettingsRow(title: "自动安装更新", detail: "在后台下载，Mac 空闲时装好并重新打开；一直在用时退出 PasteMe 时安装。") {
+                    Toggle(
+                        "自动安装更新",
+                        isOn: Binding(get: { model.checksForUpdates && model.installsUpdatesAutomatically }, set: model.setInstallsUpdatesAutomatically)
+                    )
+                    .labelsHidden()
+                    .disabled(!model.checksForUpdates)
+                }
+                SettingsDivider()
                 SettingsRow(title: "检查更新") {
                     Button("立即检查") { model.checkForUpdates() }
                 }
@@ -789,6 +835,7 @@ extension HistoryRetention {
     var title: String {
         switch self {
         case .never: "永不"
+        case .day: "1 天前的"
         case .week: "7 天前的"
         case .month: "30 天前的"
         case .quarter: "90 天前的"

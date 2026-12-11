@@ -62,7 +62,7 @@ enum KeyNames {
     static let specialNames: [Int: String] = {
         var names: [Int: String] = [
             kVK_Return: "↩", kVK_ANSI_KeypadEnter: "⌤", kVK_Tab: "⇥", kVK_Space: "空格",
-            kVK_Delete: "⌫", kVK_ForwardDelete: "⌦", kVK_Escape: "⎋",
+            kVK_Delete: "⌫", kVK_ForwardDelete: "⌦", kVK_Escape: "Esc",
             kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
             kVK_Home: "↖", kVK_End: "↘", kVK_PageUp: "⇞", kVK_PageDown: "⇟",
         ]
@@ -87,6 +87,11 @@ enum KeyNames {
         }
         return keys
     }()
+
+    /// F1…F20。单按一个 F 键时不会打出字符，也不是面板里的按键。
+    static func isFunctionKey(_ keyCode: Int) -> Bool {
+        functionKeys.contains(keyCode)
+    }
 
     private static let functionKeys = [
         kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,

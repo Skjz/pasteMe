@@ -92,6 +92,26 @@ import Testing
         }
     }
 
+    /// 「这一版的变化」（#88）没签名：大小有上限，写的不是这个版本的不用。
+    @Test func whatsNewIsCappedAndMustMatchTheVersion() async throws {
+        let id = UUID().uuidString
+        func release(_ version: String, _ name: String) -> UpdateRelease {
+            UpdateRelease(
+                version: AppVersion(version)!, notes: "", page: URL(string: "https://updates.test/page")!,
+                dmg: nil, signature: nil, whatsNew: URL(string: "https://updates.test/\(id)-\(name).json")!
+            )
+        }
+        let good = Data(#"{"version": "0.4.0", "items": [{"title": "新功能", "detail": "怎么用"}]}"#.utf8)
+        StubURLProtocol.set(.data(good, contentType: "application/json"), for: "https://updates.test/\(id)-good.json")
+        StubURLProtocol.set(.data(Data(repeating: 32, count: WhatsNew.maximumSize + 10), contentType: "application/json"),
+                            for: "https://updates.test/\(id)-huge.json")
+        let client = UpdateClient(configuration: StubURLProtocol.configuration())
+
+        #expect(try await client.whatsNew(for: release("0.4.0", "good"))?.items.map(\.title) == ["新功能"])
+        #expect(try await client.whatsNew(for: release("0.4.1", "good")) == nil)
+        await #expect(throws: UpdateError.self) { try await client.whatsNew(for: release("0.4.0", "huge")) }
+    }
+
     @Test func downloadKeepsOnlySignedDMGs() async throws {
         let directory = try ClipStoreTests.makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -108,6 +128,13 @@ import Testing
 
         let file = try await client.download(release, into: directory)
         #expect(FileManager.default.contents(atPath: file.path) == dmg)
+
+        // 自动安装用的摘要从验过签的数据算；文件被改过以后核对不过（#86）。
+        let verified = try await client.downloadVerified(release, into: directory)
+        #expect(verified.sha256 == Data(SHA256.hash(data: dmg)))
+        #expect(try verified.isUnchanged())
+        try Data("changed".utf8).write(to: verified.file)
+        #expect(try !verified.isUnchanged())
 
         // 换了内容的 DMG，签名还是原来那个。
         try FileManager.default.removeItem(at: file)

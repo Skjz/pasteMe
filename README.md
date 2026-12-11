@@ -45,7 +45,7 @@ https://github.com/user-attachments/assets/3354eec4-f3db-4d77-bcdc-d2529a14f3c0
     <td width="50%" valign="top">
       <img src="docs/media/pinboard.jpg" alt="「常用」Pinboard 里固定着邮箱、一句常用回复和一条命令">
       <h3>常用的内容放进 Pinboard</h3>
-      邮箱、常用回复、命令固定下来，按 ⌘← ⌘→ 在历史和各个 Pinboard 之间切换。
+      邮箱、常用回复、命令固定下来，按 ⌘[ ⌘] 在历史和各个 Pinboard 之间切换。
     </td>
   </tr>
   <tr>
@@ -86,6 +86,7 @@ https://github.com/user-attachments/assets/3354eec4-f3db-4d77-bcdc-d2529a14f3c0
 | --- | --- |
 | ⇧⌘V | 呼出面板 |
 | ← → | 选择卡片 |
+| ⌘← ⌘→ / ⌥← ⌥→ | 到第一张、最后一张 / 翻一屏 |
 | ↩︎ | 粘贴到当前应用（⇧↩︎ 以纯文本粘贴） |
 | 直接打字 | 搜索，包括图片里的文字 |
 | 空格 | 预览 |
@@ -93,7 +94,7 @@ https://github.com/user-attachments/assets/3354eec4-f3db-4d77-bcdc-d2529a14f3c0
 | ⌘⌫ / ⌘Z | 删除 / 撤销 |
 | ⌘P | 置顶：排在历史最前面，再按一次取消 |
 
-完整的按键表见[使用说明](docs/guide.md#按键)。全局快捷键（呼出面板、解码剪贴板并粘贴、暂停记录、Paste Stack）和部分面板快捷键（切换标签、打开转换菜单）都可以在设置里改。
+完整的按键表见[使用说明](docs/guide.md#按键)。全局快捷键（呼出面板、解码剪贴板并粘贴、暂停记录、Paste Stack）和部分面板快捷键（切换标签、打开转换菜单、到开头末尾、翻一屏）都可以在设置里改，单个键也可以。
 
 ## 安装
 
