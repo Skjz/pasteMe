@@ -47,7 +47,8 @@ public struct WhatsNew: Equatable, Sendable {
     /// 文件名：仓库里的 `Resources/WhatsNew.json`，应用包里的同名资源，发布页上的同名附件。
     public static let fileName = "WhatsNew.json"
 
-    /// 读 `WhatsNew.json`。读不出来时为 nil；缺标题的条目去掉，超过字数的截断，空白的说明和图标当作没有。
+    /// 读 `WhatsNew.json`。读不出来、或者没有 `items` 时为 nil（界面改用发布说明里的标题）；`items` 是空数组才是
+    /// 「只修了问题」。缺标题的条目去掉，超过字数的截断，空白的说明和图标当作没有。
     public static func parse(_ data: Data) -> WhatsNew? {
         struct File: Decodable {
             struct Entry: Decodable {
@@ -58,8 +59,10 @@ public struct WhatsNew: Equatable, Sendable {
             let version: String?
             let items: [Entry]?
         }
-        guard data.count <= maximumSize, let file = try? JSONDecoder().decode(File.self, from: data) else { return nil }
-        let items = (file.items ?? []).compactMap { entry -> Item? in
+        guard data.count <= maximumSize, let file = try? JSONDecoder().decode(File.self, from: data),
+              let entries = file.items
+        else { return nil }
+        let items = entries.compactMap { entry -> Item? in
             guard let title = cleaned(entry.title, limit: titleLimit) else { return nil }
             let symbol = entry.symbol?.trimmingCharacters(in: .whitespacesAndNewlines)
             return Item(title: title, detail: cleaned(entry.detail, limit: detailLimit), symbol: symbol?.isEmpty == false ? symbol : nil)

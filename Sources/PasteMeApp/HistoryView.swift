@@ -123,7 +123,8 @@ struct HistoryView: View {
         case .cards:
             let remove = model.pinboardID == nil ? "⌘⌫ 删除" : "⌘⌫ 移出   拖动排序"
             let tab = model.tabShortcutHint.map { "   \($0)" } ?? ""
-            return "空格 预览   ↩ 粘贴   ⌘P 置顶   \(remove)   ⌘Z 撤销\(tab)"
+            let jump = model.jumpShortcutHint.map { "   \($0)" } ?? ""
+            return "空格 预览   ↩ 粘贴   ⌘P 置顶   \(remove)   ⌘Z 撤销\(tab)\(jump)"
         }
     }
 

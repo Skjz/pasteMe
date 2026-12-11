@@ -41,6 +41,8 @@ final class UpdateWindow: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
+    var isVisible: Bool { window.isVisible }
+
     func close() {
         window.delegate = nil
         window.close()

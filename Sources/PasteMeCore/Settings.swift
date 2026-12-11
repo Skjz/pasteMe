@@ -211,6 +211,18 @@ public struct Settings {
         nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallVersion) }
     }
 
+    /// 自动安装被拒绝的版本还没有给用户看警告（#86）：等用户回来时弹，中间退出了下次打开接着等。
+    public var pendingRefusalWarning: Bool {
+        get { defaults.bool(forKey: Key.pendingRefusalWarning) }
+        nonmutating set { defaults.set(newValue, forKey: Key.pendingRefusalWarning) }
+    }
+
+    /// 被拒绝的原因：安装包里的应用哪里不对。nil 是签名对不上。
+    public var refusedAutoInstallReason: String? {
+        get { defaults.string(forKey: Key.refusedAutoInstallReason) }
+        nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallReason) }
+    }
+
     /// 自动安装换应用前正在用的版本（#86）。新版本启动时读到它，说一声「已更新到」，然后清掉。
     public var updatedFromVersion: String? {
         get { defaults.string(forKey: Key.updatedFromVersion) }
@@ -261,6 +273,8 @@ public struct Settings {
         static let installsUpdatesAutomatically = "installsUpdatesAutomatically"
         static let refusedAutoInstallVersion = "refusedAutoInstallVersion"
         static let updatedFromVersion = "updatedFromVersion"
+        static let pendingRefusalWarning = "pendingRefusalWarning"
+        static let refusedAutoInstallReason = "refusedAutoInstallReason"
         static let accessibilityRequirement = "accessibilityRequirement"
 
         static func shortcut(_ action: GlobalAction) -> String {

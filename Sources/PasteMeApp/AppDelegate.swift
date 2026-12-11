@@ -179,8 +179,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             self?.removeExpiredFiles()
             self?.clearOldHistory()
         }
-        // 刚由自动安装换成了新版本：说一声（#86）。
-        updater.announceUpdateIfNeeded()
+        // 刚由自动安装换成了新版本，或者上次有没弹的警告（#86）：用户在电脑前时说一声。
+        updater.resumeAfterLaunch()
         // 自动检查更新等启动时的事都做完了再查。
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             self?.updater.checkIfDue()
@@ -269,8 +269,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         settingsModel.onCheckForUpdates = { [weak self] in self?.updater.checkNow() }
         settingsModel.onAutoUpdateChange = { [weak self] in self?.updater.checkIfDue() }
         settingsModel.onAutoInstallChange = { [weak self] on in
-            // 打开时已经查到过新版本的话，不用等一天：马上再查一次，按新的设置处理。
-            guard on else { return }
+            // 关掉时丢掉已经下好的安装包；打开时已经查到过新版本的话，不用等一天：马上再查一次，按新的设置处理。
+            guard on else {
+                self?.updater.cancelAutomaticInstall()
+                return
+            }
             self?.settings.lastUpdateCheck = nil
             self?.updater.checkIfDue()
         }
@@ -481,9 +484,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         NSApp.mainMenu = main
     }
 
-    /// 自动安装下载好了却一直没等到空闲（#86）：退出时装上，下次打开就是新版本。
-    public func applicationWillTerminate(_ notification: Notification) {
-        updater.installBeforeQuit()
+    /// 自动安装下载好了却一直没等到空闲（#86）：退出时在后台装上，下次打开就是新版本。最多等一分钟。
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard updater.hasPendingInstall else { return .terminateNow }
+        Task { [updater] in
+            await updater.installBeforeQuit()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     public func menuWillOpen(_ menu: NSMenu) {
@@ -579,7 +587,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     }
 
     private var isIdleForUpdate: Bool {
-        Updater.isIdle(panelVisible: panel.isVisible, pasteStackActive: pasteStack.stack.isActive, secondsSinceInput: Self.secondsSinceLastInput)
+        Updater.isIdle(
+            panelVisible: panel.isVisible,
+            pasteStackActive: pasteStack.stack.isActive,
+            busy: model.isBusy,
+            secondsSinceInput: Self.secondsSinceLastInput
+        )
     }
 
     private static var secondsSinceLastInput: TimeInterval {

@@ -469,9 +469,18 @@ final class SettingsModel {
     // MARK: - 历史
 
     /// 换成更短的期限、马上就要删掉条目时，先放进 `pendingRetention` 等确认：删除不能撤销。
+    /// 数不出要删多少条时（数据库出错）不换期限：不然没确认就开始删，数据库恢复后下一次清理就会删掉条目。
     func chooseRetention(_ retention: HistoryRetention) {
         guard retention != historyRetention else { return }
-        if let cutoff = retention.cutoff(), let count = try? store.unpinnedCount(before: cutoff), count > 0 {
+        guard let cutoff = retention.cutoff() else { return applyRetention(retention) }
+        let count: Int
+        do {
+            count = try store.unpinnedCount(before: cutoff)
+        } catch {
+            NSLog("PasteMe: 数不出要清除的条目，没有换自动清除的期限：\(error)")
+            return
+        }
+        if count > 0 {
             pendingRetention = PendingRetention(retention: retention, count: count)
         } else {
             applyRetention(retention)

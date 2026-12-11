@@ -28,4 +28,16 @@ import Testing
         }
         #expect(container.subviews.count == 2 && container.subviews.last === content.superview)
     }
+
+    /// 设置里换了样式以后发出 `styleDidChange`，已经开着的窗口收到就换背景（Codex 审计 PR #95：上一个测试直接调用 `show`，
+    /// 漏了这一段）。样式从注入的来源读，不改全局的。
+    @Test func openWindowsFollowTheStyleChangeNotification() {
+        var style = WindowBackground.Style.material
+        let container = WindowBackgroundView(cornerRadius: 16, material: .popover, content: NSView()) { style }
+        #expect(container.subviews.first is NSVisualEffectView)
+        style = .opaque
+        NotificationCenter.default.post(name: WindowBackground.styleDidChange, object: nil)
+        #expect(!(container.subviews.first is NSVisualEffectView))
+        #expect(container.subviews.count == 2)
+    }
 }

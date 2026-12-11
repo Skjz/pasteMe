@@ -156,4 +156,42 @@ import PasteMeCore
         model.selectLast()
         #expect(model.selectedID == model.items.last?.id && model.items.count == 2)
     }
+
+    /// ⌘→ 之后面板开着又记下了新条目：这一段跟着原来的条目走，选中的还是原来那条（Codex 审计 PR #95）。
+    @Test func aNewEntryWhileAtTheEndKeepsTheSameSliceAndSelection() throws {
+        model.selectLast()
+        let before = model.items.map(\.id)
+        try store.insert(ClipContent(kind: .text, text: "new"), source: nil, at: Date(timeIntervalSince1970: 10_000))
+        model.reload()
+        #expect(model.items.map(\.id) == before)
+        #expect(model.selectedID == ids[0])
+    }
+
+    @Test func deletingTheFirstCardOfTheSliceKeepsTheRest() {
+        model.selectLast()
+        let rest = Array(model.items.dropFirst().map(\.id))
+        model.moveSelection(by: -199)
+        model.delete()
+        #expect(Array(model.items.prefix(rest.count).map(\.id)) == rest)
+    }
+
+    /// ⌘N 在末尾那一段里新建：回到从头读，新条目在列表里、被选中。
+    @Test func newTextAtTheEndGoesBackToTheTop() {
+        model.selectLast()
+        model.addText("刚写的", rtf: nil, title: nil)
+        let first = model.items.first
+        #expect(first?.preview == "刚写的")
+        #expect(model.selectedID == first?.id)
+        #expect(model.scrollJump?.id == first?.id && model.scrollJump?.edge == .leading)
+    }
+
+    /// 翻页时多读一屏：目标还在已读范围里，但离末尾不到一屏时也接着读。
+    @Test func pagingReadsOneMoreScreenAhead() {
+        model.cardsPerPage = 5
+        model.moveSelection(by: 190)
+        model.movePage(by: 1)
+        #expect(selectedIndex == 195)
+        #expect(model.items.count > 200)
+    }
 }
+

@@ -69,21 +69,32 @@ final class WindowBackgroundView: NSView {
     private var background: NSView?
     private var shownStyle: WindowBackground.Style?
     private var observer: NSObjectProtocol?
+    /// 现在该用哪种背景。平时读 `WindowBackground.effectiveStyle`；测试换掉它，不改全局的样式。
+    private let currentStyle: @MainActor () -> WindowBackground.Style
 
-    init(cornerRadius: CGFloat, material: NSVisualEffectView.Material, content: NSView) {
+    init(
+        cornerRadius: CGFloat,
+        material: NSVisualEffectView.Material,
+        content: NSView,
+        currentStyle: @escaping @MainActor () -> WindowBackground.Style = { WindowBackground.effectiveStyle }
+    ) {
         self.cornerRadius = cornerRadius
         self.material = material
+        self.currentStyle = currentStyle
         super.init(frame: .zero)
         clip.wantsLayer = true
         clip.layer?.cornerRadius = cornerRadius
         clip.layer?.masksToBounds = true
         WindowBackground.fill(clip, with: content)
         WindowBackground.fill(self, with: clip)
-        show(WindowBackground.effectiveStyle)
+        show(currentStyle())
         observer = NotificationCenter.default.addObserver(
             forName: WindowBackground.styleDidChange, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.show(WindowBackground.effectiveStyle) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.show(self.currentStyle())
+            }
         }
     }
 

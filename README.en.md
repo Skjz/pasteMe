@@ -47,7 +47,7 @@ https://github.com/user-attachments/assets/3354eec4-f3db-4d77-bcdc-d2529a14f3c0
     <td width="50%" valign="top">
       <img src="docs/media/pinboard.jpg" alt="A Pinboard holding an email address, a canned reply and a shell command">
       <h3>Keep what you reuse on a Pinboard</h3>
-      Pin email addresses, canned replies and commands. ⌘← and ⌘→ switch between your history and each Pinboard.
+      Pin email addresses, canned replies and commands. ⌘[ and ⌘] switch between your history and each Pinboard.
     </td>
   </tr>
   <tr>

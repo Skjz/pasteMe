@@ -171,7 +171,10 @@ public struct UpdateClient: Sendable {
     /// 附件没有签名，最多读 `WhatsNew.maximumSize` 字节。
     public func whatsNew(for release: UpdateRelease) async throws -> WhatsNew? {
         guard let url = release.whatsNew else { return nil }
-        let data = try await fetch(url, limit: WhatsNew.maximumSize, tooLarge: UpdateError.unexpectedApp("WhatsNew.json 太大"))
+        // 更新窗口等它取回来才打开，不能等满 30 秒。
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        let data = try await fetch(request, limit: WhatsNew.maximumSize, tooLarge: UpdateError.unexpectedApp("WhatsNew.json 太大"))
         guard let parsed = WhatsNew.parse(data), parsed.version == release.version else { return nil }
         return parsed
     }
@@ -223,7 +226,11 @@ public struct UpdateClient: Sendable {
 
     /// 读完整个回复，超过 `limit` 字节就停下、抛出 `tooLarge`。
     private func fetch(_ url: URL, limit: Int, tooLarge: Error) async throws -> Data {
-        let (bytes, response) = try await session.bytes(from: url)
+        try await fetch(URLRequest(url: url), limit: limit, tooLarge: tooLarge)
+    }
+
+    private func fetch(_ request: URLRequest, limit: Int, tooLarge: Error) async throws -> Data {
+        let (bytes, response) = try await session.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw UpdateError.badResponse(status) }
         var data = Data()
@@ -273,6 +280,14 @@ public struct UpdateInstaller: Sendable {
             return "没有权限替换 \(app.deletingLastPathComponent().path) 里的 PasteMe"
         }
         return nil
+    }
+
+    /// 应用在「应用程序」文件夹里：`/Applications` 或用户自己的 `~/Applications`，符号链接解开后比较。
+    /// 自动安装（#86）只替换这里的副本，从「下载」文件夹打开的照旧提示。
+    public static func isInApplicationsFolder(_ app: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        let folder = app.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL.path
+        let candidates = [URL(fileURLWithPath: "/Applications"), home.appendingPathComponent("Applications")]
+        return candidates.contains { $0.resolvingSymlinksInPath().standardizedFileURL.path == folder }
     }
 
     /// 不换应用，只看 DMG 里的 PasteMe.app 对不对（和 `install` 同一套检查），给「下载安装包」用：

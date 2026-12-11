@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// 面板左上角的标签：「历史」和各个 Pinboard，最后是新建按钮（#9）。
 ///
-/// 点击或 ⌘← ⌘→ 切换；右键菜单里改名字、颜色和删除，双击也可以改名字；把卡片拖到 Pinboard 的标签上就固定进去。
+/// 点击或 ⌘[ ⌘] 切换；右键菜单里改名字、颜色和删除，双击也可以改名字；把卡片拖到 Pinboard 的标签上就固定进去。
 struct PinboardTabs: View {
     let model: HistoryModel
 
@@ -55,7 +55,7 @@ private struct PinboardTab: View {
         .onTapGesture(count: 2) { model.onEditPinboard(.rename(pinboard)) }
         .simultaneousGesture(TapGesture().onEnded { model.showTab(pinboard.id) })
         .onDrop(of: [.item], isTargeted: $targeted) { _ in model.dropDraggedCard(on: pinboard) }
-        .help("⌘← ⌘→ 切换，把卡片拖到这里固定")
+        .help("⌘[ ⌘] 切换，把卡片拖到这里固定")
         .contextMenu {
             Button("重命名…") { model.onEditPinboard(.rename(pinboard)) }
             Menu("颜色") {

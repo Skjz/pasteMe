@@ -33,6 +33,12 @@ import Testing
         #expect(Settings(defaults: defaults).installsUpdatesAutomatically == false)
         #expect(Settings(defaults: defaults).refusedAutoInstallVersion == nil)
         #expect(Settings(defaults: defaults).updatedFromVersion == nil)
+        #expect(!Settings(defaults: defaults).pendingRefusalWarning)
+        #expect(Settings(defaults: defaults).refusedAutoInstallReason == nil)
+        Settings(defaults: defaults).pendingRefusalWarning = true
+        Settings(defaults: defaults).refusedAutoInstallReason = "版本不对"
+        #expect(Settings(defaults: defaults).pendingRefusalWarning)
+        #expect(Settings(defaults: defaults).refusedAutoInstallReason == "版本不对")
         Settings(defaults: defaults).usesLiquidGlass = false
         Settings(defaults: defaults).installsUpdatesAutomatically = true
         Settings(defaults: defaults).refusedAutoInstallVersion = "0.4.0"
