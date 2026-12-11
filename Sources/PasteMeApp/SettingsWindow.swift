@@ -276,6 +276,9 @@ struct SettingsIcon: View {
 // MARK: - 分组
 
 /// 一页设置：可以滚动，分组之间留出间距。
+///
+/// 滚动的内容裁在滚动区域里：macOS 26 的 ScrollView 会把内容画到工具栏底下（滚动边缘效果），
+/// 我们的标题栏是透明的、里面还有页面标题，往上滚的分组会和标题叠在一起。
 struct SettingsScroll<Content: View>: View {
     @ViewBuilder let content: Content
 
@@ -288,6 +291,7 @@ struct SettingsScroll<Content: View>: View {
             .padding(.top, 1)
             .padding(.bottom, SettingsLayout.margin)
         }
+        .clipped()
     }
 }
 

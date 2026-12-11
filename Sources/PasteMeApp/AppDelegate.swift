@@ -151,6 +151,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             PanelBenchmark.run(panel: panel, model: model, store: store, cycles: cycles)
             return
         }
+        if ProcessInfo.processInfo.environment["PASTEME_FAKE_UPDATE"] == "1" {
+            updater.pretendAvailable()
+        }
         if let path = ProcessInfo.processInfo.environment["PASTEME_SNAPSHOT"] {
             writeSnapshot(to: path)
             return

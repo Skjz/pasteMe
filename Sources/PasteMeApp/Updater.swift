@@ -94,7 +94,7 @@ final class Updater {
     @ObservationIgnored private let settings: Settings
     /// 查最新的发布。测试替换它，不联网。
     @ObservationIgnored private let latest: @MainActor () async throws -> UpdateRelease?
-    @ObservationIgnored private let actions: Actions
+    @ObservationIgnored private var actions: Actions
     @ObservationIgnored private let current: AppVersion?
     @ObservationIgnored private let variant: AppVariant
     @ObservationIgnored private let toast: Toast
@@ -436,6 +436,20 @@ final class Updater {
         }
         return current
     }
+
+    #if DEBUG
+    /// 看外观用（`PASTEME_FAKE_UPDATE=1`）：假装查到了 0.4.0，菜单栏图标加圆点，「更新到…」打开更新窗口，
+    /// 变化取应用里的 `WhatsNew.json`。开发版点安装只会下载安装包，地址是假的，下载会失败，不会装上任何东西。
+    func pretendAvailable() {
+        let page = URL(string: "https://github.com/Skjz/pasteMe/releases")!
+        actions.whatsNew = { _ in
+            Bundle.main.url(forResource: "WhatsNew", withExtension: "json")
+                .flatMap { try? Data(contentsOf: $0) }
+                .flatMap(WhatsNew.parse)
+        }
+        available = UpdateRelease(version: AppVersion("0.4.0")!, notes: "", page: page, dmg: page, signature: page)
+    }
+    #endif
 
     private func discard(_ pending: PendingInstall) {
         try? FileManager.default.removeItem(at: pending.directory)
