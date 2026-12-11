@@ -190,12 +190,46 @@ import PasteMeCore
         #expect(model.shortcutNotes[.panel] == nil)
     }
 
-    @Test func systemShortcutsCannotBeRecorded() {
+    /// 和系统快捷键相同时先说明、接着录；用户点「仍然使用」才保存，面板内快捷键也一样。
+    @Test func systemShortcutsAreSavedOnlyWhenTheUserAccepts() {
         let commandSpace = KeyCombo(keyCode: kVK_Space, modifiers: [.command])
         model.isReservedBySystem = { $0 == commandSpace }
         model.toggleRecording(.panel)
         model.recordKey(commandSpace)
-        #expect(model.shortcutNotes[.panel]?.text == "系统已经用了这个组合")
+        #expect(model.shortcutNotes[.panel] == .init(text: SettingsModel.systemConflictNote, isProblem: true))
+        #expect(model.systemConflict == .init(target: .global(.panel), combo: commandSpace))
+        #expect(settings.shortcut(for: .panel) == GlobalAction.panel.defaultCombo)
+        #expect(model.recordingShortcut == .panel)
+
+        // 接着按了别的键：不再等这一个。
+        model.recordKey(Self.optionCommandK)
+        #expect(model.systemConflict == nil && settings.shortcut(for: .panel) == Self.optionCommandK)
+
+        model.toggleRecording(.panel)
+        model.recordKey(commandSpace)
+        model.acceptSystemConflict()
+        #expect(settings.shortcut(for: .panel) == commandSpace && model.recordingShortcut == nil)
+        #expect(model.shortcutNotes[.panel] == .init(text: SettingsModel.acceptedSystemConflictNote, isProblem: false))
+
+        // 取消录制时也不再等。
+        model.toggleRecording(.pause)
+        model.recordKey(commandSpace)
+        #expect(model.shortcutNotes[.pause]?.text == "和「呼出或收起面板」的快捷键相同" && model.systemConflict == nil)
+        model.cancelRecording()
+
+        model.toggleRecording(.previousTab)
+        let commandTab = KeyCombo(keyCode: kVK_Tab, modifiers: [.command])
+        model.isReservedBySystem = { $0 == commandTab }
+        model.recordKey(commandTab)
+        #expect(model.systemConflict?.target == .panel(.previousTab))
+        model.cancelRecording()
+        #expect(model.systemConflict == nil && settings.shortcut(for: .previousTab) == PanelShortcutAction.previousTab.defaultCombo)
+
+        model.toggleRecording(.previousTab)
+        model.recordKey(commandTab)
+        model.acceptSystemConflict()
+        #expect(settings.shortcut(for: .previousTab) == commandTab)
+        #expect(model.panelShortcutNotes[.previousTab]?.isProblem == false)
     }
 
     @Test func aPanelKeyIsSavedWithAWarning() {

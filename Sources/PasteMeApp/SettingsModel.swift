@@ -68,6 +68,12 @@ final class SettingsModel {
     private(set) var panelShortcuts: [PanelShortcutAction: KeyCombo] = [:]
     /// 正在录制哪一项快捷键。
     private(set) var recordingTarget: RecordingTarget?
+    /// 录下的组合和系统快捷键相同，等用户决定要不要仍然使用。
+    struct SystemConflict: Equatable {
+        let target: RecordingTarget
+        let combo: KeyCombo
+    }
+    private(set) var systemConflict: SystemConflict?
     private(set) var shortcutNotes: [GlobalAction: ShortcutNote] = [:]
     private(set) var panelShortcutNotes: [PanelShortcutAction: ShortcutNote] = [:]
 
@@ -224,12 +230,14 @@ final class SettingsModel {
         case .panel(let action): panelShortcutNotes[action] = nil
         }
         recordingTarget = target
+        systemConflict = nil
         if !wasRecording { onShortcutRecording(true) }
     }
 
     func cancelRecording() {
         guard let target = recordingTarget else { return }
         recordingTarget = nil
+        systemConflict = nil
         clearTemporaryProblem(for: target)
         onShortcutRecording(false)
     }
@@ -256,12 +264,22 @@ final class SettingsModel {
 
     /// 录制时按下的键，检查后保存。不能用时写明原因，接着录。任何键都当作要录的键（#83），esc 和 ⌫ 也是：
     /// 取消和清除用录制框旁边的按钮，或者点到窗口外面取消。
+    ///
+    /// 和 PasteMe 自己别的功能、面板里写死的按键相同时不保存：两个功能抢一个键，总有一个用不了。
+    /// 和系统快捷键相同时由用户决定：先说明，放进 `systemConflict`，用户点「仍然使用」（`acceptSystemConflict`）才保存，
+    /// 也可以接着按别的键。
     func recordKey(_ combo: KeyCombo) {
         guard let target = recordingTarget else { return }
+        systemConflict = nil
         switch target {
         case .global(let action):
-            if let problem = ShortcutRules.problem(with: combo, for: action, current: shortcuts, isReservedBySystem: isReservedBySystem) {
+            if let problem = ShortcutRules.problem(with: combo, for: action, current: shortcuts, isReservedBySystem: { _ in false }) {
                 shortcutNotes[action] = ShortcutNote(text: problem, isProblem: true)
+                return
+            }
+            if isReservedBySystem(combo) {
+                shortcutNotes[action] = ShortcutNote(text: Self.systemConflictNote, isProblem: true)
+                systemConflict = SystemConflict(target: target, combo: combo)
                 return
             }
             finishRecording(action, saving: combo)
@@ -271,15 +289,39 @@ final class SettingsModel {
                 for: action,
                 current: panelShortcuts,
                 fixedTitle: PanelKeymap.fixedShortcutTitle(for:),
-                isReservedBySystem: isReservedBySystem
+                isReservedBySystem: { _ in false }
             )
             if let problem {
                 panelShortcutNotes[action] = ShortcutNote(text: problem, isProblem: true)
                 return
             }
+            if isReservedBySystem(combo) {
+                panelShortcutNotes[action] = ShortcutNote(text: Self.systemConflictNote, isProblem: true)
+                systemConflict = SystemConflict(target: target, combo: combo)
+                return
+            }
             finishPanelRecording(action, saving: combo)
         }
     }
+
+    /// 录下的组合和系统快捷键相同，用户点了「仍然使用」：照样保存，提醒可能被系统先拦下。
+    func acceptSystemConflict() {
+        guard let conflict = systemConflict, conflict.target == recordingTarget else { return }
+        systemConflict = nil
+        let note = ShortcutNote(text: Self.acceptedSystemConflictNote, isProblem: false)
+        switch conflict.target {
+        case .global(let action):
+            finishRecording(action, saving: conflict.combo)
+            // 注册失败的提示更要紧，不盖掉它。
+            if shortcutNotes[action]?.isProblem != true { shortcutNotes[action] = note }
+        case .panel(let action):
+            finishPanelRecording(action, saving: conflict.combo)
+            if panelShortcutNotes[action] == nil { panelShortcutNotes[action] = note }
+        }
+    }
+
+    static let systemConflictNote = "系统已经用了这个组合"
+    static let acceptedSystemConflictNote = "和系统快捷键相同，可能被系统先拦下"
 
     /// 恢复默认。默认的组合已经给了另一个功能时不恢复，写明原因。
     func resetShortcut(_ action: GlobalAction) {

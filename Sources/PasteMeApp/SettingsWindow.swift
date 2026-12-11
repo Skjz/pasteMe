@@ -410,7 +410,9 @@ private struct GeneralPage: View {
                             combo: model.shortcuts[action],
                             defaultCombo: action.defaultCombo,
                             recording: model.recordingShortcut == action,
+                            canAcceptConflict: model.systemConflict?.target == .global(action),
                             onToggle: { model.toggleRecording(action) },
+                            onAccept: model.acceptSystemConflict,
                             onClear: model.clearRecordingShortcut,
                             onReset: { model.resetShortcut(action) }
                         )
@@ -429,7 +431,9 @@ private struct GeneralPage: View {
                             combo: model.panelShortcuts[action],
                             defaultCombo: action.defaultCombo,
                             recording: model.recordingPanelShortcut == action,
+                            canAcceptConflict: model.systemConflict?.target == .panel(action),
                             onToggle: { model.toggleRecording(action) },
+                            onAccept: model.acceptSystemConflict,
                             onClear: model.clearRecordingShortcut,
                             onReset: { model.resetShortcut(action) }
                         )
@@ -442,18 +446,26 @@ private struct GeneralPage: View {
 
 /// 一个可录制的快捷键按钮（#50、#69）：按钮上是现在的组合，点了开始录制，按键由 `SettingsWindow` 的事件监视器交给
 /// `SettingsModel.recordKey`。录制时任何键都会被录下（#83），所以旁边放「清除」「取消」两个按钮，再点一次录制框也是取消。
-/// 不在录制、和默认值不同时旁边有「恢复默认」。
+/// 录下的组合和系统快捷键相同时多一个「仍然使用」，由用户决定要不要。不在录制、和默认值不同时旁边有「恢复默认」。
 private struct ShortcutRecorderButton: View {
     let title: String
     let combo: KeyCombo?
     let defaultCombo: KeyCombo
     let recording: Bool
+    let canAcceptConflict: Bool
     let onToggle: () -> Void
+    let onAccept: () -> Void
     let onClear: () -> Void
     let onReset: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
+            if recording, canAcceptConflict {
+                Button("仍然使用", action: onAccept)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .fixedSize()
+            }
             if recording {
                 Button("清除", action: onClear)
                     .buttonStyle(.borderless)
