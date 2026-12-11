@@ -88,6 +88,7 @@ The [user guide](docs/guide.md) covers every feature in detail (in Chinese).
 | --- | --- |
 | ⇧⌘V | Show the panel |
 | ← → | Select a card |
+| ⌘← ⌘→ / ⌥← ⌥→ | First / last card, or one screen back / forward |
 | ↩︎ | Paste into the current app (⇧↩︎ pastes plain text) |
 | Type | Search, including text in images |
 | Space | Preview |
@@ -95,7 +96,7 @@ The [user guide](docs/guide.md) covers every feature in detail (in Chinese).
 | ⌘⌫ / ⌘Z | Delete / undo |
 | ⌘P | Pin to top: keep first in History; press again to unpin |
 
-The full key list is in the [user guide](docs/guide.md#按键). Global shortcuts (show the panel, decode clipboard and paste, pause recording, Paste Stack) and panel shortcuts (switch tabs, open the Convert menu) can be changed in settings.
+The full key list is in the [user guide](docs/guide.md#按键). Global shortcuts (show the panel, decode clipboard and paste, pause recording, Paste Stack) and panel shortcuts (switch tabs, open the Convert menu, first and last card, one screen back or forward) can be changed in settings, single keys included.
 
 ## Install
 

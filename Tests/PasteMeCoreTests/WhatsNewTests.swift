@@ -54,6 +54,8 @@ import Testing
         #expect(WhatsNew.parse(Data(#"{"version": "0.4.1", "items": []}"#.utf8))?.items == [])
         // 没写 `items` 不是「只修了问题」，界面要改用发布说明里的标题（Codex 审计 PR #95）。
         #expect(WhatsNew.parse(Data(#"{"version": "0.4.1"}"#.utf8)) == nil)
+        // 有条目却一条都读不出来：文件坏了，也不是「只修了问题」（Codex 第二轮审计）。
+        #expect(WhatsNew.parse(Data(#"{"version": "0.4.1", "items": [{}]}"#.utf8)) == nil)
         #expect(WhatsNew.parse(Data("不是 JSON".utf8)) == nil)
         let huge = Data(#"{"items": [{"title": ""#.utf8) + Data(repeating: 0x61, count: WhatsNew.maximumSize) + Data(#""}]}"#.utf8)
         #expect(WhatsNew.parse(huge) == nil)

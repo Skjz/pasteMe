@@ -223,6 +223,19 @@ public struct Settings {
         nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallReason) }
     }
 
+    /// 查到的、还没安装也没跳过的新版本（#85）。`Updater.available` 只在内存里，重启后据此马上再查一次，
+    /// 菜单栏的圆点不会消失一天。
+    public var availableUpdateVersion: String? {
+        get { defaults.string(forKey: Key.availableUpdateVersion) }
+        nonmutating set { defaults.set(newValue, forKey: Key.availableUpdateVersion) }
+    }
+
+    /// 已经用 Toast 说过「可以更新了」的版本：同一个版本只说一次。
+    public var notifiedUpdateVersion: String? {
+        get { defaults.string(forKey: Key.notifiedUpdateVersion) }
+        nonmutating set { defaults.set(newValue, forKey: Key.notifiedUpdateVersion) }
+    }
+
     /// 自动安装换应用前正在用的版本（#86）。新版本启动时读到它，说一声「已更新到」，然后清掉。
     public var updatedFromVersion: String? {
         get { defaults.string(forKey: Key.updatedFromVersion) }
@@ -274,6 +287,8 @@ public struct Settings {
         static let refusedAutoInstallVersion = "refusedAutoInstallVersion"
         static let updatedFromVersion = "updatedFromVersion"
         static let pendingRefusalWarning = "pendingRefusalWarning"
+        static let availableUpdateVersion = "availableUpdateVersion"
+        static let notifiedUpdateVersion = "notifiedUpdateVersion"
         static let refusedAutoInstallReason = "refusedAutoInstallReason"
         static let accessibilityRequirement = "accessibilityRequirement"
 

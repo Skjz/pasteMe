@@ -120,6 +120,8 @@ final class SettingsModel {
     @ObservationIgnored var onShortcutRecording: (Bool) -> Void = { _ in }
     /// 不在录制时改了快捷键（恢复默认）：按设置重新注册。
     @ObservationIgnored var onShortcutChange: () -> Void = {}
+    /// 有多少个不在 Pinboard 里、没置顶、早于这个时间的条目（`ClipStore.unpinnedCount(before:)`）。测试换掉它，模拟数据库出错。
+    @ObservationIgnored lazy var countUnpinned: (Date) throws -> Int = { [store] in try store.unpinnedCount(before: $0) }
     /// 系统设置「键盘快捷键」里打开着这个组合（`SystemShortcuts`）。
     @ObservationIgnored var isReservedBySystem: (KeyCombo) -> Bool = { _ in false }
     /// 启动时或上次注册时没注册上的快捷键（`GlobalShortcuts.failed`）。
@@ -475,7 +477,7 @@ final class SettingsModel {
         guard let cutoff = retention.cutoff() else { return applyRetention(retention) }
         let count: Int
         do {
-            count = try store.unpinnedCount(before: cutoff)
+            count = try countUnpinned(cutoff)
         } catch {
             NSLog("PasteMe: 数不出要清除的条目，没有换自动清除的期限：\(error)")
             return

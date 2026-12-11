@@ -286,6 +286,9 @@ import PasteMeCore
         #expect(model.panelShortcutNotes[.previousTab] == .init(text: "和面板里的「选择卡片」快捷键相同", isProblem: true))
         model.recordKey(KeyCombo(keyCode: kVK_Return, modifiers: []))
         #expect(model.panelShortcutNotes[.previousTab] == .init(text: "和面板里的「粘贴」快捷键相同", isProblem: true))
+        // `@` 候选列表开着时 Tab 先给候选列表（Codex 第二轮审计）。
+        model.recordKey(KeyCombo(keyCode: kVK_Tab, modifiers: []))
+        #expect(model.panelShortcutNotes[.previousTab] == .init(text: "和面板里的「选中候选项」快捷键相同", isProblem: true))
         model.recordKey(commandC)
         #expect(model.panelShortcutNotes[.previousTab] == .init(text: "和面板里的「拷贝」快捷键相同", isProblem: true))
         // ⌘← 是「选中第一张卡片」的（#90）。

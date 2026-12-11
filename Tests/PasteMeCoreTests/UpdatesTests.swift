@@ -129,6 +129,13 @@ import Testing
         let file = try await client.download(release, into: directory)
         #expect(FileManager.default.contents(atPath: file.path) == dmg)
 
+        // 自动安装用的摘要从验过签的数据算；文件被改过以后核对不过（#86）。
+        let verified = try await client.downloadVerified(release, into: directory)
+        #expect(verified.sha256 == Data(SHA256.hash(data: dmg)))
+        #expect(try verified.isUnchanged())
+        try Data("changed".utf8).write(to: verified.file)
+        #expect(try !verified.isUnchanged())
+
         // 换了内容的 DMG，签名还是原来那个。
         try FileManager.default.removeItem(at: file)
         StubURLProtocol.set(.data(Data("a different dmg".utf8), contentType: "application/octet-stream"), for: release.dmg!.absoluteString)

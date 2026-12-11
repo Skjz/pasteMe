@@ -187,14 +187,25 @@ public struct UpdateClient: Sendable {
         into directory: URL,
         progress: @escaping @Sendable (_ received: Int64, _ total: Int64?) -> Void = { _, _ in }
     ) async throws -> URL {
+        try await downloadVerified(release, into: directory, progress: progress).file
+    }
+
+    /// 和 `download` 一样，另外给出验过签名的那份数据的 SHA-256（#86）：自动安装要等空闲才装，安装前按它核对文件没被换过。
+    /// 摘要从内存里验过签的数据算，不从写到磁盘的文件算，写盘和算摘要之间没有空档。
+    public func downloadVerified(
+        _ release: UpdateRelease,
+        into directory: URL,
+        progress: @escaping @Sendable (_ received: Int64, _ total: Int64?) -> Void = { _, _ in }
+    ) async throws -> VerifiedDownload {
         guard let dmgURL = release.dmg, let signatureURL = release.signature else { throw UpdateError.badSignature }
         async let dmg = fetchReportingProgress(dmgURL, progress: progress)
         async let signature = fetch(signatureURL, limit: Self.maximumSignatureSize, tooLarge: UpdateError.badSignature)
         let (dmgData, signatureData) = try await (dmg, signature)
         guard UpdateSignature.isValid(signatureData, for: dmgData, publicKey: publicKey) else { throw UpdateError.badSignature }
+        let digest = Data(SHA256.hash(data: dmgData))
         let file = directory.appendingPathComponent("PasteMe-\(release.version).dmg")
         try dmgData.write(to: file)
-        return file
+        return VerifiedDownload(file: file, sha256: digest)
     }
 
     /// 安装包大小的上限，超过的不是 PasteMe（现在的 DMG 约 4 MB）。
@@ -242,6 +253,22 @@ public struct UpdateClient: Sendable {
     }
 }
 
+/// 验过签名、写到磁盘上的安装包，和验签时那份数据的 SHA-256。
+public struct VerifiedDownload: Sendable, Equatable {
+    public let file: URL
+    public let sha256: Data
+
+    public init(file: URL, sha256: Data) {
+        self.file = file
+        self.sha256 = sha256
+    }
+
+    /// 磁盘上的文件现在还是验签时的那份。
+    public func isUnchanged() throws -> Bool {
+        Data(SHA256.hash(data: try Data(contentsOf: file))) == sha256
+    }
+}
+
 /// 换不了应用时（开发版、从 DMG 里运行、没有写权限），把验过签名的 DMG 留给用户手动安装。
 public enum VerifiedDMG {
     /// 把 `dmg` 移进 `folder`，重名时加「 2」「 3」，返回新位置。
@@ -280,6 +307,12 @@ public struct UpdateInstaller: Sendable {
             return "没有权限替换 \(app.deletingLastPathComponent().path) 里的 PasteMe"
         }
         return nil
+    }
+
+    /// 磁盘上这个应用现在的版本（读它的 Info.plist）。用户可能在等自动安装的时候自己装了更新的版本（#86）。
+    public var installedVersion: AppVersion? {
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        return (info?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init)
     }
 
     /// 应用在「应用程序」文件夹里：`/Applications` 或用户自己的 `~/Applications`，符号链接解开后比较。

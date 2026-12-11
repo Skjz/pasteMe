@@ -141,7 +141,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
         updater.onBadgeChange = { [weak self] in self?.updateStatusIcon() }
         updater.isIdle = { [weak self] in self?.isIdleForUpdate ?? false }
-        updater.userIsBack = { Self.secondsSinceLastInput < 10 }
+        // 每 30 秒看一次，看的是这段时间里有没有过操作；只看最近几秒的话，用户点了一下就开始读东西，会一直被当作不在。
+        updater.userIsBack = { Self.secondsSinceLastInput < 40 }
         setUpMainMenu()
         setUpStatusItem()
         panel.prewarm()
@@ -486,7 +487,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     /// 自动安装下载好了却一直没等到空闲（#86）：退出时在后台装上，下次打开就是新版本。最多等一分钟。
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard updater.hasPendingInstall else { return .terminateNow }
+        guard updater.needsTimeBeforeQuit else { return .terminateNow }
         Task { [updater] in
             await updater.installBeforeQuit()
             NSApp.reply(toApplicationShouldTerminate: true)
@@ -590,7 +591,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         Updater.isIdle(
             panelVisible: panel.isVisible,
             pasteStackActive: pasteStack.stack.isActive,
-            busy: model.isBusy,
+            busy: model.isBusy || airDrop.isSending,
             secondsSinceInput: Self.secondsSinceLastInput
         )
     }

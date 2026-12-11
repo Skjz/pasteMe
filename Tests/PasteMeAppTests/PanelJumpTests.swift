@@ -182,7 +182,64 @@ import PasteMeCore
         let first = model.items.first
         #expect(first?.preview == "刚写的")
         #expect(model.selectedID == first?.id)
-        #expect(model.scrollJump?.id == first?.id && model.scrollJump?.edge == .leading)
+        #expect(model.jumpToSelectionCount == 1)
+    }
+
+    /// ⌘→ 之后又复制了一次这一段第一条的内容：它挪到了历史最前面，选中的还是原来那条（Codex 第二轮审计）。
+    @Test func copyingTheFirstOfTheSliceAgainKeepsTheSelection() throws {
+        model.selectLast()
+        try store.insert(ClipContent(kind: .text, text: "y199"), source: nil, at: Date(timeIntervalSince1970: 10_000))
+        model.reload()
+        #expect(model.selectedID == ids[0])
+        #expect(model.items.last?.id == ids[0])
+        #expect(model.selectedItem?.id == ids[0])
+    }
+
+    /// 选中的条目自己被再复制了一次：它到了最前面，回到从头读，选中的还是它。
+    @Test func copyingTheSelectedEntryAgainFollowsIt() throws {
+        model.selectLast()
+        model.moveSelection(by: -199)
+        let selected = try #require(model.selectedID)
+        try store.insert(ClipContent(kind: .text, text: "y199"), source: nil, at: Date(timeIntervalSince1970: 10_000))
+        model.reload()
+        #expect(model.selectedID == selected && model.items.first?.id == selected)
+    }
+
+    /// 在开头删掉一条、⌘→ 到末尾、⌘Z：放回的条目在这一段外面，列表回到开头并选中它。
+    @Test func undoingAtTheEndShowsTheRestoredEntry() {
+        let newest = model.items.first?.id
+        model.delete()
+        model.selectLast()
+        model.undoDelete()
+        #expect(model.selectedID == newest)
+        #expect(model.items.contains { $0.id == newest })
+        #expect(model.selectedItem?.id == newest)
+    }
+
+    /// 搜索 x 时在末尾用 ⌘N 新建一条不含 x 的文本：清空搜索，新条目在列表里、被选中。
+    @Test func newTextThatDoesNotMatchTheSearchClearsIt() {
+        model.query = "x"
+        model.selectLast()
+        model.addText("只有 y", rtf: nil, title: nil)
+        #expect(model.query.isEmpty)
+        #expect(model.selectedItem?.preview == "只有 y")
+    }
+
+    /// ⌘→ 时选中项只变一次，直接是最后一条：预览开着时不会先把这一段的第一条读一遍。
+    @Test func jumpingToTheEndSelectsOnlyTheLastCard() {
+        var selections: [Int64?] = []
+        model.onSelectionChange = { [model] in selections.append(model.selectedID) }
+        model.selectLast()
+        #expect(selections == [ids[0]])
+    }
+
+    /// 一屏 5 张、从第 190 张往后翻：落在第 194 张，屏幕上到第 199 张，要接着往后读。
+    @Test func pagingFromJustBeforeTheMarginReadsOn() {
+        model.cardsPerPage = 5
+        model.moveSelection(by: 189)
+        model.movePage(by: 1)
+        #expect(selectedIndex == 194)
+        #expect(model.items.count > 200)
     }
 
     /// 翻页时多读一屏：目标还在已读范围里，但离末尾不到一屏时也接着读。

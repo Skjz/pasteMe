@@ -62,11 +62,14 @@ public struct WhatsNew: Equatable, Sendable {
         guard data.count <= maximumSize, let file = try? JSONDecoder().decode(File.self, from: data),
               let entries = file.items
         else { return nil }
-        let items = entries.compactMap { entry -> Item? in
+        let parsed = entries.compactMap { entry -> Item? in
             guard let title = cleaned(entry.title, limit: titleLimit) else { return nil }
             let symbol = entry.symbol?.trimmingCharacters(in: .whitespacesAndNewlines)
             return Item(title: title, detail: cleaned(entry.detail, limit: detailLimit), symbol: symbol?.isEmpty == false ? symbol : nil)
         }
+        // 原文里有条目、却一条都读不出来（例如 `[{}]`）：文件坏了，不是「只修了问题」，当作没有这个文件。
+        guard parsed.count > 0 || entries.isEmpty else { return nil }
+        let items = parsed
         return WhatsNew(version: file.version.flatMap(AppVersion.init), items: items)
     }
 

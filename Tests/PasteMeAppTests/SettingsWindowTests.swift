@@ -21,6 +21,14 @@ import PasteMeCore
         UserDefaults().removePersistentDomain(forName: suiteName)
     }
 
+    /// 数不出要删多少条时不换期限：不然没确认就开始删（Codex 审计 PR #95）。
+    @Test func aRetentionIsNotChosenWhenCountingFails() {
+        model.reload()
+        model.countUnpinned = { _ in throw URLError(.cannotOpenFile) }
+        model.chooseRetention(.day)
+        #expect(settings.historyRetention == .never && model.pendingRetention == nil)
+    }
+
     /// #91、#86：Liquid Glass 开关通知应用换背景；自动安装只有打开了自动检查时才能打开。
     @Test func glassAndAutoInstallTogglesAreSavedAndPassedOn() {
         var glass: [Bool] = []

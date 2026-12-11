@@ -278,6 +278,8 @@ enum PanelKeymap {
             case kVK_Return, kVK_ANSI_KeypadEnter: return "粘贴"
             case kVK_Escape: return "清空搜索或关闭面板"
             case kVK_Space: return "预览"
+            // `@` 候选列表开着时 Tab 选中候选项，比面板内快捷键先处理。
+            case kVK_Tab: return "选中候选项"
             default: break
             }
         }

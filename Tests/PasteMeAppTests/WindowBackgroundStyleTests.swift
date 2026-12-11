@@ -29,15 +29,16 @@ import Testing
         #expect(container.subviews.count == 2 && container.subviews.last === content.superview)
     }
 
-    /// 设置里换了样式以后发出 `styleDidChange`，已经开着的窗口收到就换背景（Codex 审计 PR #95：上一个测试直接调用 `show`，
-    /// 漏了这一段）。样式从注入的来源读，不改全局的。
-    @Test func openWindowsFollowTheStyleChangeNotification() {
-        var style = WindowBackground.Style.material
-        let container = WindowBackgroundView(cornerRadius: 16, material: .popover, content: NSView()) { style }
+    /// 改了样式（设置里的开关最后就是改 `WindowBackground.style`）以后，已经开着的窗口收到通知换背景。
+    /// 用自己的一份样式和通知中心，走的是和应用里一样的代码：`WindowStyleSource.style` 的 didSet 发通知，视图收到后换。
+    @Test func openWindowsFollowTheStyleChange() {
+        let source = WindowStyleSource(style: .material, center: NotificationCenter())
+        let container = WindowBackgroundView(cornerRadius: 16, material: .popover, content: NSView(), source: source)
         #expect(container.subviews.first is NSVisualEffectView)
-        style = .opaque
-        NotificationCenter.default.post(name: WindowBackground.styleDidChange, object: nil)
+        source.style = .opaque
         #expect(!(container.subviews.first is NSVisualEffectView))
         #expect(container.subviews.count == 2)
+        // 应用里设置的回调改的就是这一份。
+        #expect(WindowBackground.make(cornerRadius: 16, material: .popover, content: NSView()) is WindowBackgroundView)
     }
 }

@@ -13,21 +13,19 @@ enum WindowBackground {
         case opaque
     }
 
+    /// 应用里所有窗口共用的样式。
+    static let shared = WindowStyleSource()
+
     /// 现在用哪种背景。改了以后已经建好的窗口立刻换（`WindowBackgroundView` 监听 `styleDidChange`），不用重启。
-    static var style = Style.glass {
-        didSet {
-            guard style != oldValue else { return }
-            NotificationCenter.default.post(name: styleDidChange, object: nil)
-        }
+    static var style: Style {
+        get { shared.style }
+        set { shared.style = newValue }
     }
 
     static let styleDidChange = Notification.Name("PasteMe.WindowBackground.styleDidChange")
 
     /// 这台 Mac 上 `style` 实际画出来的样子：macOS 26 之前没有 Liquid Glass。
-    static var effectiveStyle: Style {
-        if style == .glass, #unavailable(macOS 26) { return .material }
-        return style
-    }
+    static var effectiveStyle: Style { shared.effectiveStyle }
 
     /// 现在用的是 Liquid Glass。`WindowActivity` 借 main、候选列表的 `glassEffect` 只在这时需要。
     static var usesGlass: Bool { effectiveStyle == .glass }
@@ -36,7 +34,7 @@ enum WindowBackground {
     ///
     /// - Parameter material: 用毛玻璃材质（`.material`，或 macOS 26 之前的 `.glass`）时的材质。
     static func make(cornerRadius: CGFloat, material: NSVisualEffectView.Material, content: NSView) -> NSView {
-        WindowBackgroundView(cornerRadius: cornerRadius, material: material, content: content)
+        WindowBackgroundView(cornerRadius: cornerRadius, material: material, content: content, source: shared)
     }
 
     fileprivate static func fill(_ container: NSView, with content: NSView, below sibling: NSView? = nil) {
@@ -55,6 +53,30 @@ enum WindowBackground {
     }
 }
 
+/// 窗口背景的样式和改了以后发出的通知（#91）。应用里只有一份（`WindowBackground.shared`）；测试自己建一份，
+/// 用自己的 `NotificationCenter`，不改全局的样式，也就不影响同时在跑的别的测试。
+@MainActor
+final class WindowStyleSource {
+    var style: WindowBackground.Style {
+        didSet {
+            guard style != oldValue else { return }
+            center.post(name: WindowBackground.styleDidChange, object: self)
+        }
+    }
+
+    let center: NotificationCenter
+
+    init(style: WindowBackground.Style = .glass, center: NotificationCenter = .default) {
+        self.style = style
+        self.center = center
+    }
+
+    var effectiveStyle: WindowBackground.Style {
+        if style == .glass, #unavailable(macOS 26) { return .material }
+        return style
+    }
+}
+
 /// `WindowBackground.make` 返回的容器（#41、#91）：下面一层是背景，上面是按同样圆角裁剪的内容。
 ///
 /// 背景只当背景，内容叠在它上面，不放进玻璃的 `contentView`：放进去的话，窗口每次上屏玻璃都会让内容整个重画一遍，
@@ -69,31 +91,26 @@ final class WindowBackgroundView: NSView {
     private var background: NSView?
     private var shownStyle: WindowBackground.Style?
     private var observer: NSObjectProtocol?
-    /// 现在该用哪种背景。平时读 `WindowBackground.effectiveStyle`；测试换掉它，不改全局的样式。
-    private let currentStyle: @MainActor () -> WindowBackground.Style
+    /// 从哪里读样式、听它的变化。平时是 `WindowBackground.shared`。
+    private let source: WindowStyleSource
 
-    init(
-        cornerRadius: CGFloat,
-        material: NSVisualEffectView.Material,
-        content: NSView,
-        currentStyle: @escaping @MainActor () -> WindowBackground.Style = { WindowBackground.effectiveStyle }
-    ) {
+    init(cornerRadius: CGFloat, material: NSVisualEffectView.Material, content: NSView, source: WindowStyleSource) {
         self.cornerRadius = cornerRadius
         self.material = material
-        self.currentStyle = currentStyle
+        self.source = source
         super.init(frame: .zero)
         clip.wantsLayer = true
         clip.layer?.cornerRadius = cornerRadius
         clip.layer?.masksToBounds = true
         WindowBackground.fill(clip, with: content)
         WindowBackground.fill(self, with: clip)
-        show(currentStyle())
-        observer = NotificationCenter.default.addObserver(
-            forName: WindowBackground.styleDidChange, object: nil, queue: .main
+        show(source.effectiveStyle)
+        observer = source.center.addObserver(
+            forName: WindowBackground.styleDidChange, object: source, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.show(self.currentStyle())
+                self.show(self.source.effectiveStyle)
             }
         }
     }
@@ -102,7 +119,7 @@ final class WindowBackgroundView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     isolated deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let observer { source.center.removeObserver(observer) }
     }
 
     /// 换成 `style` 的背景。平时由 `WindowBackground.style` 的通知调用；测试直接调用，不改全局的样式。
