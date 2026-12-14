@@ -15,6 +15,8 @@ import PasteMeCore
     var reply: UpdateRelease? = UpdaterTests.release("0.2.0")
     /// 不为 nil 时查最新发布失败（断网）。
     var failure: Error?
+    /// 只记下提示、不开窗口：并行跑的测试各开一个真的提示窗口的话，会在屏幕下方叠成一摞。
+    let toast = Toast(showsWindow: false)
 
     init() throws {
         settings = PasteMeCore.Settings(defaults: try #require(UserDefaults(suiteName: suiteName)))
@@ -25,7 +27,7 @@ import PasteMeCore
     }
 
     func makeUpdater(variant: AppVariant = .release) -> Updater {
-        Updater(settings: settings, toast: Toast(), current: AppVersion("0.1.0"), variant: variant) { [unowned self] in
+        Updater(settings: settings, toast: toast, current: AppVersion("0.1.0"), variant: variant) { [unowned self] in
             requests += 1
             return reply
         }
@@ -126,7 +128,7 @@ import PasteMeCore
     }
 
     @Test func aFailedCheckTriesAgainNextTime() async {
-        let updater = Updater(settings: settings, toast: Toast(), current: AppVersion("0.1.0"), variant: .release) {
+        let updater = Updater(settings: settings, toast: toast, current: AppVersion("0.1.0"), variant: .release) {
             throw UpdateError.badResponse(403)
         }
         updater.checkIfDue()
@@ -285,7 +287,7 @@ import PasteMeCore
             isInApplicationsFolder: { fake.inApplications },
             installedVersion: { fake.installedVersion }
         )
-        let updater = Updater(settings: settings, toast: Toast(), current: AppVersion("0.1.0"), variant: .release, actions: actions) { [unowned self] in
+        let updater = Updater(settings: settings, toast: toast, current: AppVersion("0.1.0"), variant: .release, actions: actions) { [unowned self] in
             requests += 1
             if let failure { throw failure }
             return reply
@@ -316,8 +318,8 @@ import PasteMeCore
         updater.isIdle = { idle }
         await check(updater)
         #expect(fake.downloads == 1 && updater.hasPendingInstall)
-        // 下载好了也不提示：没有圆点。
-        #expect(!updater.showsBadge)
+        // 下载好了也不提示：没有圆点，也没有「可以更新了」。
+        #expect(!updater.showsBadge && toast.shown.isEmpty)
 
         // 面板开着、Paste Stack 开着、刚按过键时都不装。
         updater.tick()
@@ -546,11 +548,16 @@ import PasteMeCore
         updater.tick()
         #expect(updater.pendingAnnouncement != nil)
         #expect(settings.updatedFromVersion == "0.0.9")
+        #expect(toast.shown.isEmpty)
 
         back = true
         updater.tick()
         #expect(updater.pendingAnnouncement == nil)
         #expect(settings.updatedFromVersion == nil)
+        // 真的说了，能点开发布说明；之后不再说。
+        #expect(toast.shown == [.init(message: "已更新到 PasteMe 0.1.0", detail: "点这里看这一版的发布说明", clickable: true)])
+        updater.tick()
+        #expect(toast.shown.count == 1)
 
         // 版本没变（退出时安装超时了）就不说。
         settings.updatedFromVersion = "0.1.0"
@@ -683,6 +690,7 @@ import PasteMeCore
         await check(updater)
         #expect(settings.notifiedUpdateVersion == "0.2.0")
         #expect(settings.availableUpdateVersion == "0.2.0")
+        #expect(toast.shown.map(\.message) == ["PasteMe 0.2.0 可以更新了"])
 
         let restarted = makeAutoUpdater(FakeInstall())
         settings.lastUpdateCheck = Date()
@@ -690,6 +698,8 @@ import PasteMeCore
         restarted.resumeAfterLaunch()
         await restarted.checking?.value
         #expect(requests == before + 1 && restarted.showsBadge)
+        // 同一个版本重启后不再说一次。
+        #expect(toast.shown.count == 1)
 
         // 已经装上了（版本不比现在的新）就不查，清掉记录。
         settings.availableUpdateVersion = "0.1.0"

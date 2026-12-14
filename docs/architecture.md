@@ -221,7 +221,7 @@ HistoryModel.paste(as:) / paste(at:as:) # 回车、双击、右键菜单 / ⌘1�
 | `UpdateClient(configuration:latestURL:publicKey:)` | `UpdateClient.defaultConfiguration()`、GitHub 的 latest 接口、`UpdateSignature.publicKey` | `StubURLProtocol` 和测试里临时生成的钥匙（`UpdatesTests`） |
 | `UpdateInstaller(app:)` | `Bundle.main.bundleURL` | 临时目录里用 `/usr/bin/true` 拼出来、临时签名的应用和 `hdiutil` 现做的 DMG（`UpdatesTests`） |
 | `Updater(latest:)` | `UpdateClient.latest()` | 固定的回复（`UpdaterTests`） |
-| `Updater.Actions`、`Updater.isIdle`、`Updater.userIsBack` | `UpdateClient`、`UpdateInstaller`、重新打开的脚本；`AppDelegate` 按面板、Paste Stack、暂停记录和 `CGEventSource` 判断空闲，按 `Updater.isBack` 判断用户回来没有 | 记次数、按需抛错的假下载和安装，固定的空闲（`UpdaterTests`） |
+| `Updater.Actions`、`Updater.isIdle`、`Updater.userIsBack` | `UpdateClient`、`UpdateInstaller`、重新打开的脚本；`AppDelegate` 按面板、Paste Stack、暂停记录和 `CGEventSource` 判断空闲，按 `Updater.isBack` 判断用户回来没有 | 记次数、按需抛错的假下载和安装，固定的空闲；`Toast(showsWindow: false)` 只记下提示、不开窗口（`UpdaterTests`） |
 | `TemporaryFiles(directory:)` | `TemporaryFiles.defaultDirectory()` | 每个测试一个临时目录（`TemporaryFilesTests`） |
 | `ClipStore(path:)` | `ClipStore.defaultPath()` | `ClipStore(path: ":memory:")` |
 | `Settings(defaults:)` | 发布版的偏好域 `io.github.skjz.PasteMe`，开发版的 `io.github.skjz.PasteMe.dev`（`AppVariant`），取法见 ADR 0006、0009 | 每个测试一个随机名字的 suite，结束时删除 |
