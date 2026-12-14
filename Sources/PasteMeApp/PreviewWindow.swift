@@ -173,6 +173,9 @@ final class PreviewController: NSObject, NSWindowDelegate {
     func follow(_ item: ClipItem?) {
         guard isVisible, !state.isNewText, let item, item.id != state.item?.id else { return }
         saveEdits()
+        // 保存时可能和要换的这条合并了：它被删掉，面板改选了留下的那条（`HistoryModel.saveEdits`），预览接着显示留下的这条。
+        // 换成被删掉的那条的话，预览里没有内容，接着输入的字也存不下来。
+        guard model.items.contains(where: { $0.id == item.id }) else { return }
         state.load(item, content: model.content(of: item.id))
         showWebPage(after: WebPreviewLoader.followDelay)
         if let panelFrame { place(above: panelFrame) }

@@ -154,7 +154,8 @@ enum PanelKeymap {
             if key.keyCode == kVK_Escape { return .run(.closePreview) }
             if key.keyCode == kVK_Space, onCards, !key.command { return .run(.closePreview) }
             // 搜索框里有文字时 ⌥← ⌥→ 按词移动插入点，交给搜索框。
-            if context.previewHasSeveralFiles, key.option, !key.command, !key.control, onCards || context.queryIsEmpty,
+            // 只认不带 ⇧ 的 ⌥← ⌥→，和预览窗口自己的判断一样；⇧⌥← ⇧⌥→ 可以录成面板内快捷键。
+            if context.previewHasSeveralFiles, key.option, !key.command, !key.control, !key.shift, onCards || context.queryIsEmpty,
                key.keyCode == kVK_LeftArrow || key.keyCode == kVK_RightArrow {
                 return .run(.previewFile(by: key.keyCode == kVK_LeftArrow ? -1 : 1))
             }

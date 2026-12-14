@@ -268,7 +268,8 @@ final class SettingsModel {
     /// 录制时按下的键，检查后保存。不能用时写明原因，接着录。任何键都当作要录的键（#83），esc 和 ⌫ 也是：
     /// 取消和清除用录制框旁边的按钮，或者点到窗口外面取消。
     ///
-    /// 和 PasteMe 自己别的功能、面板里写死的按键相同时不保存：两个功能抢一个键，总有一个用不了。
+    /// 同一组里和别的功能相同，或者面板内快捷键和面板里写死的按键相同时不保存：两个功能抢一个键，总有一个用不了。
+    /// 全局快捷键和面板里的按键相同时照样保存，提醒面板里那个功能会被它先拦下（#50、#69）。
     /// 和系统快捷键相同时由用户决定：先说明，放进 `systemConflict`，用户点「仍然使用」（`acceptSystemConflict`）才保存，
     /// 也可以接着按别的键。
     func recordKey(_ combo: KeyCombo) {
@@ -315,8 +316,12 @@ final class SettingsModel {
         switch conflict.target {
         case .global(let action):
             finishRecording(action, saving: conflict.combo)
-            // 注册失败的提示更要紧，不盖掉它。
-            if shortcutNotes[action]?.isProblem != true { shortcutNotes[action] = note }
+            // 注册失败的提示更要紧，不盖掉它；面板里的按键也会被拦下的提醒接在后面。
+            if shortcutNotes[action]?.text == Self.usedByPanelNote {
+                shortcutNotes[action] = ShortcutNote(text: "\(Self.acceptedSystemConflictNote)；\(Self.usedByPanelNote)", isProblem: false)
+            } else if shortcutNotes[action]?.isProblem != true {
+                shortcutNotes[action] = note
+            }
         case .panel(let action):
             finishPanelRecording(action, saving: conflict.combo)
             if panelShortcutNotes[action] == nil { panelShortcutNotes[action] = note }

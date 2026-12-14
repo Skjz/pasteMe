@@ -18,9 +18,10 @@ final class Updater {
     /// 查到的、还没安装也没跳过的新版本。菜单栏菜单据此显示「更新到…」。
     private(set) var available: UpdateRelease? {
         didSet {
-            guard available != oldValue else { return }
-            // 记进设置：重启后还没装的话马上再查一次，圆点不会消失一天（#85）。
+            // 记进设置：重启后还没装的话马上再查一次，圆点不会消失一天（#85）。不看有没有变：新启动的进程里它本来就是 nil，
+            // 复查发现那一版撤回了时也要清掉记下的版本号，不然每次启动都去查。
             settings.availableUpdateVersion = available?.version.description
+            guard available != oldValue else { return }
             onBadgeChange()
         }
     }
@@ -54,8 +55,14 @@ final class Updater {
     /// 用户在电脑前：`since` 以后有过键盘鼠标操作。自动安装失败的警告、「已更新到」都等到这时再弹，不在用户离开时弹。
     /// `AppDelegate` 按 `isBack(secondsSinceInput:since:)` 接上。
     @ObservationIgnored var userIsBack: (_ since: Date) -> Bool = { _ in true }
-    /// 「已更新到」、失败的警告从什么时候开始等用户回来：新版本启动时、自动安装被拒绝时。
-    @ObservationIgnored private var waitingSince = Date()
+    /// 「已更新到」从新版本启动时开始等用户回来；失败的警告从启动或被拒绝时开始等。分开记：后来的拒绝不推迟「已更新到」。
+    @ObservationIgnored private var announcementSince = Date()
+    @ObservationIgnored private var warningSince = Date()
+    /// 弹出提示框、等用户点完。测试换掉它，不弹窗、只记下内容。
+    @ObservationIgnored var runAlert: @MainActor (NSAlert) -> NSApplication.ModalResponse = { alert in
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal()
+    }
 
     /// 从 `since` 起有过键盘鼠标操作。只看最近几秒的话，用户点了一下就开始读东西，会一直被当作不在；
     /// 只看一个固定的时间窗口的话，用户离开前的最后几下也会被当作回来了。
@@ -93,7 +100,7 @@ final class Updater {
         /// 发布页上的「这一版的变化」（#88）。
         var whatsNew: @MainActor (UpdateRelease) async -> WhatsNew?
         /// 换好应用以后退出、重新打开新的。`interactive` 为 false（自动安装，用户可能不在）时，
-        /// 打不开新的就只记日志、不退出、不弹窗，下次打开就是新版本。
+        /// 重新打开用的脚本启动不了就只记日志、不退出、不弹窗，下次打开就是新版本。
         var relaunch: @MainActor (_ interactive: Bool) -> Void
         /// 这台 Mac 上换不了应用的原因，能换时为 nil。
         var unavailableReason: @MainActor () -> String?
@@ -126,7 +133,7 @@ final class Updater {
     @ObservationIgnored private var isQuitting = false
     /// 刚由自动安装换成了这个版本，等用户回来时说一声「已更新到」。
     @ObservationIgnored private(set) var pendingAnnouncement: AppVersion?
-    @ObservationIgnored private var installTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var installTask: Task<Void, Never>?
     @ObservationIgnored private var offerTask: Task<Void, Never>?
     @ObservationIgnored private var window: UpdateWindow?
     @ObservationIgnored private var idleTimer: Timer?
@@ -299,8 +306,11 @@ final class Updater {
             self.pending = nil
             isAutoInstalling = false
         }
-        // 已经换好、在等重启的也不重启了，下次打开就是它。
-        if awaitingRelaunch?.version == release.version { awaitingRelaunch = nil }
+        // 已经换好、在等重启的也不重启了，下次打开就是它。回到普通的提示，之后的版本照常显示圆点。
+        if awaitingRelaunch?.version == release.version {
+            awaitingRelaunch = nil
+            isAutoInstalling = false
+        }
     }
 
     /// 发布里没有签名：可能不是发布者传的（拿到 GitHub 发布权限的人故意不传 `.sig`），所以不给下载页面，
@@ -312,8 +322,7 @@ final class Updater {
         alert.informativeText = "这次发布缺少发布者的签名，可能不是 PasteMe 的发布者传上去的。请不要下载安装它，等下一个版本，或者到 GitHub Issues 反馈。现在用的 PasteMe 不受影响。"
         alert.addButton(withTitle: "好")
         alert.addButton(withTitle: "跳过这个版本")
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertSecondButtonReturn {
+        if runAlert(alert) == .alertSecondButtonReturn {
             skip(release)
         }
     }
@@ -328,7 +337,11 @@ final class Updater {
     ///
     /// 失败时都不给发布页：发布页上的文件没有一个是验过的，让用户去手动下载等于绕过签名。
     private func install(_ release: UpdateRelease, replacing: Bool) async {
-        guard !isInstalling else { return }
+        guard !isInstalling else {
+            // 自动安装抢在前面开始了，这次什么都没做：也要清掉 `installTask`，不然之后点安装都没反应。
+            installTask = nil
+            return
+        }
         isInstalling = true
         step = .downloading(received: 0, total: nil)
         defer {
@@ -405,8 +418,7 @@ final class Updater {
             alert.messageText = "PasteMe \(version) 没有通过签名校验"
             alert.informativeText = "下载的安装包和发布者的签名对不上，没有安装。它可能被人换过，请不要手动下载安装这一版。现在用的 PasteMe 没有变。"
         }
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        _ = runAlert(alert)
     }
 
     /// 手动安装时签名或安装包不对：刚告诉用户不要装这一版，后台下好的同一版也不能再装；自动检查也不再提示它。
@@ -415,10 +427,13 @@ final class Updater {
         if pending?.release.version == release.version || downloadingVersion == release.version {
             cancelAutomaticInstall()
         }
-        settings.refusedAutoInstallVersion = release.version.description
+        if available?.version == release.version { available = nil }
+        // 只记得住一个被拒绝的版本：另一个版本的自动安装警告还没弹出时不盖掉它，那一版不能装的记录也留着。
+        let version = release.version.description
+        guard !settings.pendingRefusalWarning || settings.refusedAutoInstallVersion == version else { return }
+        settings.refusedAutoInstallVersion = version
         settings.refusedAutoInstallReason = reason
         settings.pendingRefusalWarning = false
-        if available?.version == release.version { available = nil }
     }
 
     /// 进度是从后台一条条送回主线程的，只往前走，晚到的旧进度不用。
@@ -436,7 +451,8 @@ final class Updater {
     // MARK: - 自动安装（#86）
 
     /// 自动检查查到的版本能不能在后台装：打开了开关、应用在「应用程序」文件夹里而且换得了、不是自动装失败过的版本，
-    /// 也没有已经换好、在等重启的。正在下载或等着装一个旧版本时，查到更新的就换成它；同一个或更旧的不动。
+    /// 也没有已经换好、在等重启的。和正在下载或等着装的版本不一样的，`check` 已经先把那一个取消了（`cancelAutomaticInstall`）；
+    /// 剩下的是同一个版本，不重下。
     private func prepareAutomaticInstall(_ release: UpdateRelease) -> Bool {
         guard stillWanted(release), installReason(release) == nil, actions.isInApplicationsFolder(),
               awaitingRelaunch == nil, autoInstallTask == nil
@@ -537,7 +553,7 @@ final class Updater {
         settings.refusedAutoInstallVersion = version
         settings.pendingRefusalWarning = true
         settings.refusedAutoInstallReason = reason
-        waitingSince = Date()
+        warningSince = Date()
         if available?.version.description == version { available = nil }
         startIdleChecks()
     }
@@ -545,7 +561,8 @@ final class Updater {
     /// 启动时接着上次没做完的事：没说的「已更新到」、没弹的警告、上次查到还没装的新版本。
     /// 说话和弹窗都等用户在电脑前（`tick()`）；还没装的新版本马上再查一次，不等一天，菜单栏的圆点接着在。
     func resumeAfterLaunch() {
-        waitingSince = Date()
+        announcementSince = Date()
+        warningSince = Date()
         if let from = settings.updatedFromVersion {
             if let current, let previous = AppVersion(from), current > previous {
                 pendingAnnouncement = current
@@ -572,21 +589,20 @@ final class Updater {
     /// 每隔一会儿看一次：用户回来了就说「已更新到」、弹出等着的警告；Mac 空闲了就装好下载好的版本，或者重新打开已经换好的。
     /// 「已更新到」真的说出来以后才清掉记下的旧版本号，中间退出了下次打开接着等。
     func tick() {
-        if userIsBack(waitingSince) {
-            if let version = pendingAnnouncement {
-                pendingAnnouncement = nil
-                settings.updatedFromVersion = nil
-                announce(version)
-            }
-            if settings.pendingRefusalWarning, let version = settings.refusedAutoInstallVersion {
-                settings.pendingRefusalWarning = false
-                warn(version: version, reason: settings.refusedAutoInstallReason)
-            }
+        if let version = pendingAnnouncement, userIsBack(announcementSince) {
+            pendingAnnouncement = nil
+            settings.updatedFromVersion = nil
+            announce(version)
+        }
+        if settings.pendingRefusalWarning, let version = settings.refusedAutoInstallVersion, userIsBack(warningSince) {
+            settings.pendingRefusalWarning = false
+            warn(version: version, reason: settings.refusedAutoInstallReason)
         }
         if let staged = pending?.release ?? awaitingRelaunch, !stillWanted(staged) {
             cancelAutomaticInstall()
         }
-        if autoInstallTask == nil, !isInstalling, isIdle() {
+        // 正在检查时不装：查回来的结果可能作废这个待装的版本（`check`）。手动安装排着队时也不装。
+        if autoInstallTask == nil, installTask == nil, !isInstalling, !isChecking, isIdle() {
             if awaitingRelaunch != nil {
                 awaitingRelaunch = nil
                 actions.relaunch(false)
@@ -794,8 +810,9 @@ final class Updater {
         return directory
     }
 
-    /// 应用已经换成新的了：交给一个等这个进程结束的 shell 去打开它，然后退出。打不开时：用户点的安装（`interactive`）
-    /// 弹窗说一声再退出；自动安装只记日志、不退出，用户可能不在电脑前，下次打开就是新版本。
+    /// 应用已经换成新的了：交给一个等这个进程结束的 shell 去打开它，然后退出。shell 启动不了时：用户点的安装（`interactive`）
+    /// 弹窗说一声再退出；自动安装只记日志、不退出，用户可能不在电脑前，下次打开就是新版本。shell 启动以后 `open` 失败的话，
+    /// PasteMe 已经退出了，这里不知道，要用户自己打开，打开的就是新版本。
     private static func relaunch(app: URL, interactive: Bool) {
         let script = "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$2\""
         let process = Process()
@@ -820,8 +837,7 @@ final class Updater {
         let alert = NSAlert()
         alert.messageText = message
         alert.informativeText = detail
-        NSApp.activate(ignoringOtherApps: true)
-        alert.runModal()
+        _ = runAlert(alert)
     }
 }
 

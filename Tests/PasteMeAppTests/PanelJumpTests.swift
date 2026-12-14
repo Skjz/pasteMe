@@ -253,21 +253,27 @@ import PasteMeCore
 
     // MARK: - Codex 第三轮审查（PR #95）
 
-    /// 预览开着、改过的文字和另一条相同：翻页改选中项时预览先保存、合并掉一条，列表变短。不能接着拿旧下标取卡片。
-    @Test func pagingWhileThePreviewMergesTwoEntriesDoesNotCrash() throws {
+    /// 预览开着、改过的文字和另一条相同：翻页改选中项时预览先保存、合并掉一条，列表变短。不能接着拿旧下标取卡片；
+    /// 选中的被合并掉了时改选留下的那条（预览接着显示它），不落到第一张上，也不往被删掉的卡片上滚。
+    @Test func pagingWhileThePreviewMergesTwoEntriesSelectsTheOneLeft() throws {
         let store = try ClipStore(path: ":memory:")
-        let older = try store.insert(ClipContent(kind: .text, text: "B"), source: nil, at: Date(timeIntervalSince1970: 1))
-        let newer = try store.insert(ClipContent(kind: .text, text: "A"), source: nil, at: Date(timeIntervalSince1970: 2))
+        let oldest = try store.insert(ClipContent(kind: .text, text: "B"), source: nil, at: Date(timeIntervalSince1970: 1))
+        let edited = try store.insert(ClipContent(kind: .text, text: "A"), source: nil, at: Date(timeIntervalSince1970: 2))
+        let newest = try store.insert(ClipContent(kind: .text, text: "C"), source: nil, at: Date(timeIntervalSince1970: 3))
         let model = HistoryModel(store: store)
         model.didShow()
-        model.cardsPerPage = 5
-        #expect(model.selectedID == newer)
+        // 一屏一张：翻过去以后放在最左边的就是要选中的那张，正好是被合并掉的。
+        model.cardsPerPage = 1
+        model.moveSelection(by: 1)
+        #expect(model.selectedID == edited)
         model.onSelectionChange = { [model] in
-            if model.selectedID == older { model.saveEdits(of: newer, text: "B", rtf: nil, title: nil) }
+            if model.selectedID == oldest { model.saveEdits(of: edited, text: "B", rtf: nil, title: nil) }
         }
         model.movePage(by: 1)
-        #expect(model.items.map(\.id) == [newer])
-        #expect(model.selectedItem?.id == newer)
+        #expect(model.items.map(\.id) == [newest, edited])
+        #expect(model.selectedID == edited)
+        let jump = try #require(model.scrollJump)
+        #expect(model.items.contains { $0.id == jump.id })
     }
 
     /// Pinboard 里搜索 x 时用 ⌘N 新建一条不含 x 的文本：清空搜索，新条目在列表里、被选中。
@@ -279,22 +285,42 @@ import PasteMeCore
         model.query = "x"
         model.addText("只有 y", rtf: nil, title: nil)
         #expect(model.query.isEmpty)
-        #expect(model.selectedItem?.preview == "只有 y")
+        let added = try #require(model.items.first { $0.preview == "只有 y" })
+        #expect(model.selectedID == added.id)
     }
 
-    /// Pinboard 里移出一条、再搜索别的、⌘Z：放回的条目不符合搜索，清空搜索后选中它。
+    /// Pinboard 里移出中间的一条、再搜索别的、⌘Z：放回的条目不符合搜索，清空搜索后选中它，不是第一张。
     @Test func undoingInAPinboardWhileSearchingShowsTheRestoredEntry() throws {
         let board = try store.createPinboard(name: "工作", color: .blue)
-        try store.pin(ids[0], to: board.id)
-        try store.pin(ids[1], to: board.id)
+        for index in 0..<3 { try store.pin(ids[index], to: board.id) }
         model.reloadPinboards()
         model.showTab(board.id)
         let y = try #require(model.items.first { $0.id == ids[1] })
+        #expect(model.items.first?.id != ids[1] && model.items.last?.id != ids[1])
         model.delete(y)
         model.query = "x"
         model.undoDelete()
         #expect(model.query.isEmpty)
-        #expect(model.selectedItem?.id == ids[1])
+        #expect(model.selectedID == ids[1])
+        #expect(model.items.contains { $0.id == ids[1] })
+    }
+
+    /// Pinboard 里移出乙、把丙改成和乙一样（合并掉乙），搜索、⌘Z：乙放不回来，不清空搜索，也不选一个不存在的条目。
+    /// 不然回车、⌘⌫ 会作用到第一张上。
+    @Test func undoingTheRemovalOfAMergedEntryChangesNothing() throws {
+        let board = try store.createPinboard(name: "工作", color: .blue)
+        for index in 0..<3 { try store.pin(ids[index], to: board.id) }
+        model.reloadPinboards()
+        model.showTab(board.id)
+        let removed = try #require(model.items.first { $0.id == ids[1] })
+        model.delete(removed)
+        model.saveEdits(of: ids[2], text: "y1", rtf: nil, title: nil)
+        #expect(try store.item(id: ids[1]) == nil)
+        model.query = "y1"
+        #expect(model.items.map(\.id) == [ids[2]])
+        model.undoDelete()
+        #expect(model.query == "y1")
+        #expect(model.selectedID == ids[2])
     }
 
     /// ⌘→ 以后选中最后一张，右键删掉它前面的一张：选中的还是原来那张，不跑到另一边的邻居上。
@@ -322,6 +348,27 @@ import PasteMeCore
         model.delete()
         model.selectFirst()
         model.undoDelete()
+        model.moveSelection(by: -101)
+        let loaded = model.items.count
+        let index = try #require(selectedIndex)
+        model.moveSelection(by: loaded - index)
+        #expect(model.items.count > loaded)
+    }
+
+    /// 置顶的（351 条）比往前读到开头时读出的（350 条）还多：之后也还能接着往后读（Codex 第四轮审查）。
+    @Test func readingBackToTheTopWithMorePinnedEntriesThanLoadedStillReadsOn() throws {
+        let pinned = 351
+        for index in 0..<pinned { try store.setPinnedToTop(true, id: ids[Self.count - 1 - index]) }
+        model.reload()
+        // 从第一张开始数：第 250 张是置顶的。
+        model.selectFirst()
+        model.moveSelection(by: 250)
+        #expect(model.selectedItem?.pinnedToTopAt != nil)
+        model.delete()
+        model.selectLast()
+        model.undoDelete()
+        // 放回的条目在中间一段里，往前移出这一段时读到开头。
+        #expect(model.items.count < pinned)
         model.moveSelection(by: -101)
         let loaded = model.items.count
         let index = try #require(selectedIndex)

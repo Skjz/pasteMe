@@ -232,6 +232,20 @@ import PasteMeCore
         #expect(model.panelShortcutNotes[.previousTab]?.isProblem == false)
     }
 
+    /// 全局快捷键和系统、面板里的按键都相同，点了「仍然使用」：两条提醒都留着（Codex 第四轮审查）。
+    @Test func acceptingASystemConflictKeepsThePanelNote() {
+        let controlSpace = KeyCombo(keyCode: kVK_Space, modifiers: [.control])
+        model.isReservedBySystem = { $0 == controlSpace }
+        model.toggleRecording(.pasteStack)
+        model.recordKey(controlSpace)
+        model.acceptSystemConflict()
+        #expect(settings.shortcut(for: .pasteStack) == controlSpace)
+        let note = model.shortcutNotes[.pasteStack]
+        #expect(note?.isProblem == false)
+        #expect(note?.text.contains(SettingsModel.acceptedSystemConflictNote) == true)
+        #expect(note?.text.contains("面板打开时会覆盖面板内的功能") == true)
+    }
+
     @Test func aPanelKeyIsSavedWithAWarning() {
         model.toggleRecording(.pasteStack)
         model.recordKey(KeyCombo(keyCode: kVK_ANSI_P, modifiers: [.command]))

@@ -344,4 +344,17 @@ import Testing
         #expect(title(kVK_Tab, [.control]) == nil)
         #expect(title(kVK_UpArrow, [.option]) == nil)
     }
+
+    /// 预览多个文件时只有不带 ⇧ 的 ⌥← ⌥→ 换文件：录成面板内快捷键的 ⇧⌥→ 照样执行（Codex 第四轮审查）。
+    @Test func shiftOptionArrowsAreLeftToTheRecordedShortcut() {
+        var context = Self.onCards
+        context.previewShown = true
+        context.previewHasSeveralFiles = true
+        let optionRight = PanelKey(keyCode: kVK_RightArrow, option: true)
+        let shiftOptionRight = PanelKey(keyCode: kVK_RightArrow, shift: true, option: true)
+        let custom: [PanelShortcutAction: KeyCombo] = [.nextTab: KeyCombo(keyCode: kVK_RightArrow, modifiers: [.shift, .option])]
+        #expect(PanelKeymap.fixedShortcutTitle(for: shiftOptionRight.keyCombo) == nil)
+        #expect(PanelKeymap.action(for: optionRight, in: context, shortcuts: custom) == .run(.previewFile(by: 1)))
+        #expect(PanelKeymap.action(for: shiftOptionRight, in: context, shortcuts: custom) == .run(.switchTab(by: 1)))
+    }
 }

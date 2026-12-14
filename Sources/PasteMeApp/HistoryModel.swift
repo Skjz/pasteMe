@@ -660,7 +660,8 @@ final class HistoryModel {
             // 先取出 id 再改选中项：预览开着时改选中项会先保存预览里的修改，可能合并掉一条、重新读取，`items` 变短。
             let next = items[max(current + offset, 0)].id
             selectedID = next
-            jump(to: next, edge: .leading)
+            // 它被合并掉了时，`saveEdits` 已经改选了留下的那条。
+            jump(to: selectedID ?? next, edge: .leading)
             return
         }
         let next = min(max(current + offset, 0), items.count - 1)
@@ -720,7 +721,9 @@ final class HistoryModel {
         let firstShown = items[min(max(target - slot, 0), items.count - 1)].id
         // 先取出 id 再改选中项：预览开着时改选中项会先保存预览里的修改，可能合并掉一条、重新读取，`items` 变短。
         selectedID = items[target].id
-        jump(to: firstShown, edge: .leading)
+        // 要放在最左边的那张被合并掉了时，跳到选中的那张。
+        let shown = items.contains { $0.id == firstShown } ? firstShown : selectedID
+        if let shown { jump(to: shown, edge: .leading) }
     }
 
     /// 卡片列表滚到了已读部分的一头（#90）：往后滚到最后一张时接着往后读；只读了末尾一段、往前滚到第一张时接着往前读，
@@ -766,11 +769,14 @@ final class HistoryModel {
         windowLength += windowStart - start
         windowStart = start
         if start == 0 {
-            // 从头读时 `historyLimit` 只数没置顶的，置顶的另外读（`pinnedCount`）。这一段里已经有置顶的了，
-            // 不减掉的话 `readMore` 会以为还没读满，之后再也不往后读。
-            pinnedCount = (try? store.pinnedToTopCount(matching: currentQuery)) ?? 0
-            historyLimit = max(0, windowLength - pinnedCount)
+            // 读到了开头：改成从头读，整个重读一遍。从头读时置顶的全部读出、排在前面，可能比这一段里已有的还多，
+            // `historyLimit` 只数没置顶的；直接把读到的接上的话，`readMore` 算的「该读满多少条」和已读的对不上，
+            // 之后再也不往后读。
+            let pinned = (try? store.pinnedToTopCount(matching: currentQuery)) ?? 0
+            historyLimit = max(Self.defaultLimit, windowLength - pinned)
             windowLength = 0
+            apply(fetchItems())
+            return true
         }
         apply(earlier + items)
         return true
@@ -800,6 +806,8 @@ final class HistoryModel {
             selectedID = id
             return
         }
+        // 撤销移出时条目可能已经不在了（编辑后和另一条合并掉了），什么都放不回来：不动搜索，也不选它。
+        guard (try? store.item(id: id)) != nil else { return }
         if pinboardID != nil {
             // Pinboard 是整个读出来的，不在列表里就是被搜索、筛选排除了。
             clearSearchAndFilters()
@@ -820,6 +828,8 @@ final class HistoryModel {
             let newItems = fetchItems()
             apply(newItems, selecting: id)
         }
+        // 只选列表里有的：选中一个不在列表里的 id，回车、⌘⌫ 会作用到第一张上。
+        guard items.contains(where: { $0.id == id }) else { return }
         selectedID = id
         jumpToSelectionCount += 1
     }
@@ -1250,7 +1260,10 @@ final class HistoryModel {
         } catch {
             NSLog("PasteMe: 保存修改失败：\(error)")
         }
-        reload()
+        // 改完和另一条合并了，被删掉的正好是选中的那条（预览开着时换卡片，先保存上一张）：改选留下的这条，不落到第一张上。
+        let newItems = fetchItems()
+        let selectionMerged = selectedID.map { selected in !newItems.contains { $0.id == selected } } ?? false
+        apply(newItems, selecting: selectionMerged ? id : nil)
         if textUpdated, copyEditedToClipboard, let updated = try? store.item(id: id) {
             onCopy(updated)
         }
