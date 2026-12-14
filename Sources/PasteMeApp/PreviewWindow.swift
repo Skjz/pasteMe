@@ -135,8 +135,10 @@ final class PreviewController: NSObject, NSWindowDelegate {
         if isVisible { saveEdits() }
         switch request {
         case .show(let item):
+            guard let item = stillStored(item) else { return }
             state.load(item, content: model.content(of: item.id))
         case .edit(let item):
+            guard let item = stillStored(item) else { return }
             state.load(item, content: model.content(of: item.id), editing: true)
         case .newText:
             state.load(nil, content: nil)
@@ -170,6 +172,14 @@ final class PreviewController: NSObject, NSWindowDelegate {
     }
 
     /// 选中的卡片变了：保存当前的修改，换成新的条目。正在新建文本时不换。
+    /// 打开前先保存了预览里的修改，可能正好和要打开的这条合并、把它删掉了（`ClipStore.updateText`）：
+    /// 这时接着显示留下的那条（预览里原来那条），不然预览里没有内容，接着输入的字也存不下来。
+    private func stillStored(_ item: ClipItem) -> ClipItem? {
+        if model.isStored(item.id) { return item }
+        guard let shown = state.item, model.isStored(shown.id) else { return nil }
+        return model.items.first { $0.id == shown.id } ?? shown
+    }
+
     func follow(_ item: ClipItem?) {
         guard isVisible, !state.isNewText, let item, item.id != state.item?.id else { return }
         saveEdits()

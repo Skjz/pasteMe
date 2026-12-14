@@ -6,7 +6,7 @@ import Testing
 @testable import PasteMeApp
 import PasteMeCore
 
-/// 自动检查更新：什么时候真的去查、查到的新版本什么时候放进菜单。手动检查和安装要弹窗，不在这里测。
+/// 检查更新、自动安装和手动安装。提示框换成只记标题的 `runAlert`，提示换成不开窗口的 `Toast`，下载、安装、重启都是假的。
 @MainActor
 @Suite final class UpdaterTests {
     let suiteName = "PasteMeTests.Updater.\(UUID().uuidString)"
@@ -437,7 +437,7 @@ import PasteMeCore
     }
 
     /// 下载还没完时跳过了这个版本：下载完以后不留着装。
-    @Test func skippingWhileDownloadingDropsTheDownload() async {
+    @Test func skippingWhileDownloadingDropsTheDownload() async throws {
         settings.installsUpdatesAutomatically = true
         let fake = FakeInstall()
         fake.holdsDownload = true
@@ -445,7 +445,8 @@ import PasteMeCore
         settings.lastUpdateCheck = nil
         updater.checkIfDue()
         await updater.checking?.value
-        while fake.downloadGate == nil { await Task.yield() }
+        await wait { fake.downloadGate != nil }
+        try #require(fake.downloadGate != nil)
 
         updater.skip(Self.release("0.2.0"))
         fake.downloadGate?.resume()
@@ -492,11 +493,11 @@ import PasteMeCore
         await check(updater)
         #expect(fake.installs == 0 && !updater.hasPendingInstall)
         #expect(settings.refusedAutoInstallVersion == "0.2.0")
-        #expect(settings.pendingRefusalWarning && settings.refusedAutoInstallReason == nil)
+        #expect(settings.refusalWarningVersion == "0.2.0" && settings.refusalWarningReason == nil)
         #expect(!updater.showsBadge)
         // 用户不在时不弹警告，下次打开也还记着。
         updater.tick()
-        #expect(settings.pendingRefusalWarning)
+        #expect(settings.refusalWarningVersion == "0.2.0")
 
         await check(updater)
         #expect(fake.downloads == 1 && !updater.showsBadge)
@@ -510,7 +511,7 @@ import PasteMeCore
         await check(updater)
         await updater.installBeforeQuit()
         #expect(settings.refusedAutoInstallVersion == "0.2.0")
-        #expect(settings.pendingRefusalWarning && settings.refusedAutoInstallReason == "版本不是 0.2.0")
+        #expect(settings.refusalWarningVersion == "0.2.0" && settings.refusalWarningReason == "版本不是 0.2.0")
         #expect(settings.updatedFromVersion == nil)
     }
 
@@ -549,7 +550,7 @@ import PasteMeCore
         fake.downloadError = URLError(.notConnectedToInternet)
         let updater = makeAutoUpdater(fake)
         await check(updater)
-        #expect(updater.showsBadge && settings.refusedAutoInstallVersion == nil && !settings.pendingRefusalWarning)
+        #expect(updater.showsBadge && settings.refusedAutoInstallVersion == nil && settings.refusalWarningVersion == nil)
 
         fake.downloadError = nil
         await check(updater)
@@ -636,7 +637,8 @@ import PasteMeCore
         settings.lastUpdateCheck = nil
         updater.checkIfDue()
         await updater.checking?.value
-        while fake.downloadGate == nil { await Task.yield() }
+        await wait { fake.downloadGate != nil }
+        try #require(fake.downloadGate != nil)
         let first = fake.downloadGate
         fake.downloadGate = nil
 
@@ -661,7 +663,7 @@ import PasteMeCore
     }
 
     /// 下载途中跳过了这个版本，下载又失败在签名上：不记拒绝、不弹警告。
-    @Test func aSkippedVersionThatFailsItsSignatureIsNotRefused() async {
+    @Test func aSkippedVersionThatFailsItsSignatureIsNotRefused() async throws {
         settings.installsUpdatesAutomatically = true
         let fake = FakeInstall()
         fake.holdsDownload = true
@@ -670,11 +672,12 @@ import PasteMeCore
         settings.lastUpdateCheck = nil
         updater.checkIfDue()
         await updater.checking?.value
-        while fake.downloadGate == nil { await Task.yield() }
+        await wait { fake.downloadGate != nil }
+        try #require(fake.downloadGate != nil)
         updater.skip(Self.release("0.2.0"))
         fake.downloadGate?.resume()
         await updater.autoTask?.value
-        #expect(settings.refusedAutoInstallVersion == nil && !settings.pendingRefusalWarning)
+        #expect(settings.refusedAutoInstallVersion == nil && settings.refusalWarningVersion == nil)
     }
 
     /// 换好了、在等空闲重启时关掉了自动安装：不再重启。
@@ -877,7 +880,7 @@ import PasteMeCore
         await check(updater)
         updater.tick()
         #expect(asked.last.map { $0 >= before } == true)
-        #expect(settings.pendingRefusalWarning)
+        #expect(settings.refusalWarningVersion != nil)
     }
 
     /// 断网时重启：记着的新版本这次没查成，下一次每小时的检查接着查，圆点不会消失一天。
@@ -942,23 +945,34 @@ import PasteMeCore
         updater.startInstall(Self.release("0.2.0"))
         await updater.installTask?.value
         #expect(alerts == ["PasteMe 0.2.0 没有通过签名校验"])
-        #expect(!updater.hasPendingInstall && !updater.isAutoInstalling)
-        #expect(settings.refusedAutoInstallVersion == "0.2.0" && !settings.pendingRefusalWarning)
+        #expect(!updater.hasPendingInstall && !updater.isAutoInstalling && updater.available == nil)
+        #expect(settings.refusedAutoInstallVersion == "0.2.0" && settings.refusalWarningVersion == nil)
         await updater.installBeforeQuit()
         #expect(fake.installs == 0)
     }
 
-    /// 0.3.0 自动安装被拒绝、警告还没弹，这时手动装 0.2.0 也被拒绝：不盖掉 0.3.0 那条等着弹的警告。
+    /// 0.2.0 自动安装被拒绝、警告还没弹，这时手动装 0.3.0 也被拒绝：记下 0.3.0 不再自动装，0.2.0 那条警告留着。
+    /// 之后的自动检查不再下载 0.3.0，也就不会拿它的警告换掉 0.2.0 的；用户回来时弹的是 0.2.0 的（Codex 第五轮审查）。
     @Test func aManualRefusalKeepsAnotherVersionsWarning() async {
-        settings.refusedAutoInstallVersion = "0.3.0"
-        settings.pendingRefusalWarning = true
+        settings.installsUpdatesAutomatically = true
+        settings.refusedAutoInstallVersion = "0.2.0"
+        settings.refusalWarningVersion = "0.2.0"
+        reply = Self.release("0.3.0")
         let fake = FakeInstall()
         fake.downloadError = UpdateError.badSignature
         let updater = makeAutoUpdater(fake)
-        updater.startInstall(Self.release("0.2.0"))
+        updater.userIsBack = { _ in false }
+        updater.startInstall(Self.release("0.3.0"))
         await updater.installTask?.value
-        #expect(alerts == ["PasteMe 0.2.0 没有通过签名校验"])
-        #expect(settings.refusedAutoInstallVersion == "0.3.0" && settings.pendingRefusalWarning)
+        #expect(alerts == ["PasteMe 0.3.0 没有通过签名校验"])
+        #expect(settings.refusedAutoInstallVersion == "0.3.0" && settings.refusalWarningVersion == "0.2.0")
+
+        await check(updater)
+        #expect(fake.downloads == 1)
+        updater.userIsBack = { _ in true }
+        updater.tick()
+        #expect(alerts == ["PasteMe 0.3.0 没有通过签名校验", "PasteMe 0.2.0 没有通过签名校验"])
+        #expect(settings.refusalWarningVersion == nil)
     }
 
     /// 手动检查也一样：等着装的 0.2.0 不再被给出（撤回、签名没了）时不装它。
@@ -1054,12 +1068,12 @@ import PasteMeCore
         let input = Date()
         try await Task.sleep(for: .milliseconds(20))
         await check(updater)
-        #expect(settings.pendingRefusalWarning)
+        #expect(settings.refusalWarningVersion != nil)
 
         updater.userIsBack = { since in since < input }
         updater.tick()
         #expect(toast.shown.map(\.message) == ["已更新到 PasteMe 0.1.0"])
-        #expect(settings.pendingRefusalWarning && alerts.isEmpty)
+        #expect(settings.refusalWarningVersion != nil && alerts.isEmpty)
     }
 
     /// 重启后复查发现记着的 0.2.0 已经撤回：记录也清掉，之后启动不再马上去查。
@@ -1070,6 +1084,85 @@ import PasteMeCore
         updater.resumeAfterLaunch()
         await updater.checking?.value
         #expect(requests == 1 && settings.availableUpdateVersion == nil)
+    }
+
+    // MARK: - Codex 第五轮审查（PR #95）
+
+    /// 正在换应用时跳过了这个版本：装完不重新打开，回到普通的提示，之后只能手动装的版本照常有圆点。
+    @Test func skippingWhileTheAppIsBeingReplacedShowsTheNextOneNormally() async {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        fake.installDelay = 0.3
+        let updater = makeAutoUpdater(fake)
+        updater.isIdle = { true }
+        await check(updater)
+        updater.tick()
+        await wait { fake.installs == 1 }
+        #expect(updater.isAutoInstalling && !updater.hasPendingInstall)
+        updater.skip(Self.release("0.2.0"))
+        await updater.autoTask?.value
+        #expect(fake.relaunches == 0 && !updater.isAutoInstalling)
+
+        reply = Self.release("0.3.0")
+        fake.unavailableReason = "PasteMe 不是从「应用程序」文件夹打开的"
+        await check(updater)
+        #expect(updater.available?.version == AppVersion("0.3.0") && updater.showsBadge)
+    }
+
+    /// 反过来：0.3.0 自动安装被拒绝、警告还没弹，旧的更新窗口里手动装 0.2.0 也被拒绝：记着的还是更新的 0.3.0，
+    /// 之后的自动检查不再下载、提示它，0.3.0 的警告也留着。
+    @Test func aManualRefusalOfAnOlderVersionKeepsTheNewerOneRefused() async {
+        settings.installsUpdatesAutomatically = true
+        settings.refusedAutoInstallVersion = "0.3.0"
+        settings.refusalWarningVersion = "0.3.0"
+        reply = Self.release("0.3.0")
+        let fake = FakeInstall()
+        fake.downloadError = UpdateError.badSignature
+        let updater = makeAutoUpdater(fake)
+        updater.userIsBack = { _ in false }
+        updater.startInstall(Self.release("0.2.0"))
+        await updater.installTask?.value
+        #expect(settings.refusedAutoInstallVersion == "0.3.0" && settings.refusalWarningVersion == "0.3.0")
+
+        await check(updater)
+        #expect(fake.downloads == 1 && !updater.showsBadge)
+    }
+
+    /// 0.2.0 自动安装被拒绝、警告还没弹，用户又手动装 0.2.0，被拒绝时当场弹了警告：之后不再弹第二次。
+    @Test func aManualRefusalOfTheSameVersionReplacesItsPendingWarning() async {
+        settings.refusedAutoInstallVersion = "0.2.0"
+        settings.refusalWarningVersion = "0.2.0"
+        let fake = FakeInstall()
+        fake.downloadError = UpdateError.badSignature
+        let updater = makeAutoUpdater(fake)
+        updater.startInstall(Self.release("0.2.0"))
+        await updater.installTask?.value
+        updater.tick()
+        #expect(alerts == ["PasteMe 0.2.0 没有通过签名校验"])
+        #expect(settings.refusalWarningVersion == nil)
+    }
+
+    /// 检查还没查回来时退出：不装下载好的，查回来的结果可能不再给出它。
+    @Test func quittingWhileACheckIsRunningInstallsNothing() async throws {
+        settings.installsUpdatesAutomatically = true
+        let fake = FakeInstall()
+        let updater = makeAutoUpdater(fake)
+        await check(updater)
+        #expect(updater.hasPendingInstall)
+        holdsLatest = true
+        settings.lastUpdateCheck = nil
+        updater.checkIfDue()
+        await wait { latestGate != nil }
+        try #require(latestGate != nil)
+        #expect(!updater.needsTimeBeforeQuit)
+        updater.willQuit()
+        await updater.installBeforeQuit()
+        #expect(fake.installs == 0)
+        reply = nil
+        holdsLatest = false
+        latestGate?.resume()
+        await updater.checking?.value
+        #expect(fake.installs == 0 && !updater.hasPendingInstall)
     }
 }
 

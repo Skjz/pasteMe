@@ -205,22 +205,24 @@ public struct Settings {
         nonmutating set { defaults.set(newValue, forKey: Key.installsUpdatesAutomatically) }
     }
 
-    /// 自动安装时签名对不上或安装包里的应用不对的版本（#86）。不再自动试它，用户手动检查时照样提示。
+    /// 签名对不上或安装包里的应用不对的版本（#86），自动安装和手动安装时发现的都算。不再自动试它，用户手动检查时照样提示。
+    /// 只记最后一个：查到的总是最新的发布，更早被拒绝的版本只有发布者撤掉后面的版本时才会再被查到。
     public var refusedAutoInstallVersion: String? {
         get { defaults.string(forKey: Key.refusedAutoInstallVersion) }
         nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallVersion) }
     }
 
-    /// 自动安装被拒绝的版本还没有给用户看警告（#86）：等用户回来时弹，中间退出了下次打开接着等。
-    public var pendingRefusalWarning: Bool {
-        get { defaults.bool(forKey: Key.pendingRefusalWarning) }
-        nonmutating set { defaults.set(newValue, forKey: Key.pendingRefusalWarning) }
+    /// 自动安装被拒绝、还没给用户看警告的版本（#86）：等用户回来时弹，中间退出了下次打开接着等。
+    /// 和 `refusedAutoInstallVersion` 分开记：手动安装时被拒绝的版本警告当场弹过，记下它不盖掉另一个版本等着弹的警告。
+    public var refusalWarningVersion: String? {
+        get { defaults.string(forKey: Key.refusalWarningVersion) }
+        nonmutating set { defaults.set(newValue, forKey: Key.refusalWarningVersion) }
     }
 
-    /// 被拒绝的原因：安装包里的应用哪里不对。nil 是签名对不上。
-    public var refusedAutoInstallReason: String? {
-        get { defaults.string(forKey: Key.refusedAutoInstallReason) }
-        nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallReason) }
+    /// 等着弹的警告里被拒绝的原因：安装包里的应用哪里不对。nil 是签名对不上。
+    public var refusalWarningReason: String? {
+        get { defaults.string(forKey: Key.refusalWarningReason) }
+        nonmutating set { defaults.set(newValue, forKey: Key.refusalWarningReason) }
     }
 
     /// 查到的、还没安装也没跳过的新版本（#85）。`Updater.available` 只在内存里，重启后据此马上再查一次，
@@ -286,10 +288,10 @@ public struct Settings {
         static let installsUpdatesAutomatically = "installsUpdatesAutomatically"
         static let refusedAutoInstallVersion = "refusedAutoInstallVersion"
         static let updatedFromVersion = "updatedFromVersion"
-        static let pendingRefusalWarning = "pendingRefusalWarning"
+        static let refusalWarningVersion = "refusalWarningVersion"
         static let availableUpdateVersion = "availableUpdateVersion"
         static let notifiedUpdateVersion = "notifiedUpdateVersion"
-        static let refusedAutoInstallReason = "refusedAutoInstallReason"
+        static let refusalWarningReason = "refusalWarningReason"
         static let accessibilityRequirement = "accessibilityRequirement"
 
         static func shortcut(_ action: GlobalAction) -> String {

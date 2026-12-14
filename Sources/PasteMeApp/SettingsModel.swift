@@ -316,16 +316,19 @@ final class SettingsModel {
         switch conflict.target {
         case .global(let action):
             finishRecording(action, saving: conflict.combo)
-            // 注册失败的提示更要紧，不盖掉它；面板里的按键也会被拦下的提醒接在后面。
-            if shortcutNotes[action]?.text == Self.usedByPanelNote {
-                shortcutNotes[action] = ShortcutNote(text: "\(Self.acceptedSystemConflictNote)；\(Self.usedByPanelNote)", isProblem: false)
-            } else if shortcutNotes[action]?.isProblem != true {
-                shortcutNotes[action] = note
-            }
+            shortcutNotes[action] = Self.adding(note, to: shortcutNotes[action])
         case .panel(let action):
             finishPanelRecording(action, saving: conflict.combo)
-            if panelShortcutNotes[action] == nil { panelShortcutNotes[action] = note }
+            panelShortcutNotes[action] = Self.adding(note, to: panelShortcutNotes[action])
         }
+    }
+
+    /// 保存时已经有一条提醒（和面板里的按键、另一组的快捷键相同）：两条都留着，系统的在前。
+    /// 注册失败的提示更要紧，只留它。
+    private static func adding(_ note: ShortcutNote, to existing: ShortcutNote?) -> ShortcutNote {
+        guard let existing else { return note }
+        if existing.isProblem { return existing }
+        return ShortcutNote(text: "\(note.text)；\(existing.text)", isProblem: false)
     }
 
     static let systemConflictNote = "系统已经用了这个组合"

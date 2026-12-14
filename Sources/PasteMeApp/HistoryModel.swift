@@ -679,7 +679,8 @@ final class HistoryModel {
         }
         guard let first = items.first else { return }
         selectedID = first.id
-        jump(to: first.id, edge: .leading)
+        // 预览开着时改选中项会先保存，可能正好和它合并、把它删掉：`saveEdits` 改选了留下的那条，滚到那条。
+        jump(to: selectedID ?? first.id, edge: .leading)
     }
 
     /// ⌘→：选中整个列表的最后一张。「历史」是分批读的，要读到整个历史（或当前搜索结果）的最后一条，
@@ -700,7 +701,7 @@ final class HistoryModel {
         }
         guard let last = items.last else { return }
         selectedID = last.id
-        jump(to: last.id, edge: .trailing)
+        jump(to: selectedID ?? last.id, edge: .trailing)
     }
 
     /// ⌥← ⌥→：选中的卡片往前、往后移一屏能完整显示的张数，到了开头或末尾就停住。翻到已读部分的一头时接着读。
@@ -718,12 +719,11 @@ final class HistoryModel {
             current = items.firstIndex { $0.id == selectedID } ?? 0
         }
         let target = min(max(current + direction * step, 0), items.count - 1)
-        let firstShown = items[min(max(target - slot, 0), items.count - 1)].id
-        // 先取出 id 再改选中项：预览开着时改选中项会先保存预览里的修改，可能合并掉一条、重新读取，`items` 变短。
         selectedID = items[target].id
-        // 要放在最左边的那张被合并掉了时，跳到选中的那张。
-        let shown = items.contains { $0.id == firstShown } ? firstShown : selectedID
-        if let shown { jump(to: shown, edge: .leading) }
+        // 预览开着时改选中项会先保存预览里的修改，可能合并掉一条、重新读取，`items` 变了；要选的那张被合并掉时
+        // `saveEdits` 改选了留下的那张。按真正选中的那张在列表里的位置和原来的格子算最左边放哪张，不然它可能在屏幕外。
+        guard let selected = items.firstIndex(where: { $0.id == selectedID }) else { return }
+        jump(to: items[max(selected - slot, 0)].id, edge: .leading)
     }
 
     /// 卡片列表滚到了已读部分的一头（#90）：往后滚到最后一张时接着往后读；只读了末尾一段、往前滚到第一张时接着往前读，
@@ -768,18 +768,25 @@ final class HistoryModel {
         guard let earlier = fetchSlice(from: start, count: windowStart - start) else { return false }
         windowLength += windowStart - start
         windowStart = start
-        if start == 0 {
-            // 读到了开头：改成从头读，整个重读一遍。从头读时置顶的全部读出、排在前面，可能比这一段里已有的还多，
-            // `historyLimit` 只数没置顶的；直接把读到的接上的话，`readMore` 算的「该读满多少条」和已读的对不上，
-            // 之后再也不往后读。
-            let pinned = (try? store.pinnedToTopCount(matching: currentQuery)) ?? 0
-            historyLimit = max(Self.defaultLimit, windowLength - pinned)
-            windowLength = 0
-            apply(fetchItems())
-            return true
-        }
         apply(earlier + items)
+        if start == 0 { continueFromTheTop() }
         return true
+    }
+
+    /// 往前读到了开头：改成从头读的记法。从头读时置顶的全部读出、排在前面，`historyLimit` 只数没置顶的
+    /// （`pinnedCount` 另外数）。置顶的可能比已经读出的还多（读出的全是置顶的），没置顶的也可能一条都没读到：
+    /// 往后补上，到置顶的全部读出、没置顶的至少 `defaultLimit` 条为止。不然 `readMore` 算的「该读满多少条」
+    /// 和已读的对不上，之后再也不往后读；重新读取时也只读得出置顶的，新复制的看不到。
+    /// 已经读出的留着、只往后补：不整个重读，列表不会变短（重读失败、「今天」过了午夜时会变空），也不用把几千条重读一遍。
+    private func continueFromTheTop() {
+        let pinned = (try? store.pinnedToTopCount(matching: currentQuery)) ?? 0
+        let wanted = pinned + max(items.count - pinned, Self.defaultLimit)
+        if items.count < wanted, let more = fetchSlice(from: items.count, count: wanted - items.count), !more.isEmpty {
+            apply(items + more)
+        }
+        pinnedCount = pinned
+        historyLimit = max(0, items.count - pinned)
+        windowLength = 0
     }
 
     /// 当前结果里从第 `start` 条起的 `count` 条，去掉已经在列表里的：面板开着时可能刚记下了新的条目，后面的都往后挪了一位。
@@ -1213,6 +1220,8 @@ final class HistoryModel {
         guard let item = item ?? selectedItem, items.contains(where: { $0.id == item.id }) else { return }
         commitTitle()
         onWillEditTitle()
+        // 关掉预览时会保存预览里的修改，可能正好和这张合并、把它删掉了：没有标题栏可编辑了。
+        guard items.contains(where: { $0.id == item.id }) else { return }
         selectedID = item.id
         titleDraft = item.title ?? ""
         titleEditingID = item.id
@@ -1241,6 +1250,11 @@ final class HistoryModel {
 
     func newText() {
         onPreview(.newText)
+    }
+
+    /// 这个条目还在历史里吗。预览打开前先保存，保存时可能和它合并、把它删掉了。
+    func isStored(_ id: Int64) -> Bool {
+        ((try? store.item(id: id)) ?? nil) != nil
     }
 
     /// 完整内容，预览用。

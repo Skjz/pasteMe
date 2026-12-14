@@ -379,7 +379,7 @@ final class Updater {
             return
         } catch let error as UpdateError where Self.isRefusal(error) {
             window?.close()
-            refuseByHand(release, reason: Self.refusalReason(error))
+            refuseByHand(release)
             warn(version: release.version.description, reason: Self.refusalReason(error))
             return
         } catch {
@@ -421,19 +421,22 @@ final class Updater {
         _ = runAlert(alert)
     }
 
-    /// 手动安装时签名或安装包不对：刚告诉用户不要装这一版，后台下好的同一版也不能再装；自动检查也不再提示它。
-    /// 警告刚弹过，不再存着等用户回来。
-    private func refuseByHand(_ release: UpdateRelease, reason: String?) {
+    /// 手动安装时签名或安装包不对：刚告诉用户不要装这一版，后台下好的同一版也不能再装；自动检查也不再提示、不再下载它。
+    /// 已经记着一个更新的被拒绝版本时留着它（旧的更新窗口里点了安装）：查到的是最新的发布，换成旧的那个的话，
+    /// 更新的那个又会被下载、提示。警告刚弹过：等着弹的就是这一版的话不再弹第二次；别的版本等着弹的警告留着。
+    private func refuseByHand(_ release: UpdateRelease) {
         if pending?.release.version == release.version || downloadingVersion == release.version {
             cancelAutomaticInstall()
         }
         if available?.version == release.version { available = nil }
-        // 只记得住一个被拒绝的版本：另一个版本的自动安装警告还没弹出时不盖掉它，那一版不能装的记录也留着。
         let version = release.version.description
-        guard !settings.pendingRefusalWarning || settings.refusedAutoInstallVersion == version else { return }
-        settings.refusedAutoInstallVersion = version
-        settings.refusedAutoInstallReason = reason
-        settings.pendingRefusalWarning = false
+        if settings.refusedAutoInstallVersion.flatMap(AppVersion.init).map({ $0 < release.version }) ?? true {
+            settings.refusedAutoInstallVersion = version
+        }
+        if settings.refusalWarningVersion == version {
+            settings.refusalWarningVersion = nil
+            settings.refusalWarningReason = nil
+        }
     }
 
     /// 进度是从后台一条条送回主线程的，只往前走，晚到的旧进度不用。
@@ -550,12 +553,18 @@ final class Updater {
     }
 
     private func refuse(_ version: String, reason: String?) {
-        settings.refusedAutoInstallVersion = version
-        settings.pendingRefusalWarning = true
-        settings.refusedAutoInstallReason = reason
+        remember(refused: version, reason: reason)
         warningSince = Date()
         if available?.version.description == version { available = nil }
         startIdleChecks()
+    }
+
+    /// 自动安装时被拒绝：不再自动试这一版，警告存着等用户回来。等着弹的警告只有一条，后来被拒绝的版本换掉它：
+    /// 查到的总是最新的发布，后来的这一版更要紧。
+    private func remember(refused version: String, reason: String?) {
+        settings.refusedAutoInstallVersion = version
+        settings.refusalWarningVersion = version
+        settings.refusalWarningReason = reason
     }
 
     /// 启动时接着上次没做完的事：没说的「已更新到」、没弹的警告、上次查到还没装的新版本。
@@ -580,7 +589,7 @@ final class Updater {
                 settings.availableUpdateVersion = nil
             }
         }
-        if pendingAnnouncement != nil || settings.pendingRefusalWarning {
+        if pendingAnnouncement != nil || settings.refusalWarningVersion != nil {
             tick()
             startIdleChecks()
         }
@@ -594,9 +603,11 @@ final class Updater {
             settings.updatedFromVersion = nil
             announce(version)
         }
-        if settings.pendingRefusalWarning, let version = settings.refusedAutoInstallVersion, userIsBack(warningSince) {
-            settings.pendingRefusalWarning = false
-            warn(version: version, reason: settings.refusedAutoInstallReason)
+        if let version = settings.refusalWarningVersion, userIsBack(warningSince) {
+            let reason = settings.refusalWarningReason
+            settings.refusalWarningVersion = nil
+            settings.refusalWarningReason = nil
+            warn(version: version, reason: reason)
         }
         if let staged = pending?.release ?? awaitingRelaunch, !stillWanted(staged) {
             cancelAutomaticInstall()
@@ -610,7 +621,7 @@ final class Updater {
                 installPending()
             }
         }
-        if pending == nil, awaitingRelaunch == nil, pendingAnnouncement == nil, !settings.pendingRefusalWarning {
+        if pending == nil, awaitingRelaunch == nil, pendingAnnouncement == nil, settings.refusalWarningVersion == nil {
             idleTimer?.invalidate()
             idleTimer = nil
         }
@@ -672,8 +683,12 @@ final class Updater {
             }
             // 磁盘上已经是这一版了：菜单不再提示安装它。
             if available?.version == pending.release.version { available = nil }
-            // 用户在等它做完好退出：不重新打开，下次打开就是新版本。
-            guard stillWanted(pending.release), !isQuitting else { return }
+            // 用户在等它做完好退出：不重新打开，下次打开就是新版本。换的途中跳过了这一版、关掉了开关：也不重新打开，
+            // 回到普通的提示，之后的版本照常有圆点。
+            guard stillWanted(pending.release), !isQuitting else {
+                isAutoInstalling = false
+                return
+            }
             if isIdle() {
                 // 先认为装完了再重启：重启会调用 `NSApp.terminate`，退出时（`needsTimeBeforeQuit`）不能还看到这个任务，
                 // 不然它要等自己做完，一直等到超时。
@@ -693,7 +708,8 @@ final class Updater {
     var hasPendingInstall: Bool { pending != nil }
 
     /// 退出前要不要先等一会儿：有下载好的安装包要装，或者正在换应用（换到一半退出，应用可能就坏了）。
-    var needsTimeBeforeQuit: Bool { pending != nil || autoInstallTask != nil }
+    /// 正在检查时不装下载好的（见 `installBeforeQuit`）。
+    var needsTimeBeforeQuit: Bool { (pending != nil && !isChecking) || autoInstallTask != nil }
 
     /// 要退出了（`applicationShouldTerminate` 里马上调用）：正在换应用的任务做完以后不再重新打开。
     /// 不等 `installBeforeQuit` 开始跑再记：系统让 PasteMe 退出时，排在它前面的安装任务可能先接着跑。
@@ -711,7 +727,8 @@ final class Updater {
             }
             return
         }
-        guard let pending, !isInstalling else { return }
+        // 正在检查时不装下载好的：查回来的结果可能不再给出它（发布被撤回、签名没了）。下次打开会再查、再下载。
+        guard let pending, !isInstalling, !isChecking else { return }
         guard stillWanted(pending.release) else {
             cancelAutomaticInstall()
             return
@@ -733,9 +750,7 @@ final class Updater {
             discard(pending)
             settings.updatedFromVersion = nil
             if let error = error as? UpdateError, Self.isRefusal(error) {
-                settings.refusedAutoInstallVersion = pending.release.version.description
-                settings.pendingRefusalWarning = true
-                settings.refusedAutoInstallReason = Self.refusalReason(error)
+                remember(refused: pending.release.version.description, reason: Self.refusalReason(error))
             } else {
                 NSLog("PasteMe: 退出时安装更新失败：\(error)")
             }
