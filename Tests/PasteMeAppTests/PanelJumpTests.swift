@@ -380,32 +380,38 @@ import PasteMeCore
 
     // MARK: - Codex 第五轮审查（PR #95）
 
-    /// 筛选「今天」、⌘→ 以后停在这一段的第一张，过了午夜再按 ←：往前一条都读不到，列表不变空，不越界。
-    @Test func movingBackPastMidnightWhileFilteringTodayKeepsTheList() throws {
+    /// 第二天筛选「昨天」（第一天的 300 条）、⌘→ 以后停在读出的这一段的第一张，过了午夜（「昨天」变成第二天）再按 ← 或 ⌥←：
+    /// 往前接着读的还是第一天的，列表里不会是两天的条目拼在一起（Codex 第五、六轮审查）。
+    @Test(arguments: [false, true])
+    func movingBackPastMidnightKeepsTheListToOneDay(byPage: Bool) throws {
         let store = try ClipStore(path: ":memory:")
-        // 按本地时区取中午：取一个固定的时间戳的话，有的时区里它正好是午夜，「今天」一开始就是空的。
-        let noon = try #require(Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 12)))
-        var ids: [Int64] = []
+        // 按本地时区取中午：取一个固定的时间戳的话，有的时区里它正好是午夜。
+        let secondNoon = try #require(Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 12)))
+        let firstNoon = try #require(Calendar.current.date(byAdding: .day, value: -1, to: secondNoon))
+        var firstDay: [Int64] = []
         for index in 0..<300 {
-            ids.append(try store.insert(ClipContent(kind: .text, text: "t\(index)"), source: nil, at: noon.addingTimeInterval(Double(index - 300))))
+            firstDay.append(try store.insert(ClipContent(kind: .text, text: "a\(index)"), source: nil, at: firstNoon.addingTimeInterval(Double(index - 300))))
         }
-        let clock = TestClock(noon)
+        for index in 0..<300 {
+            _ = try store.insert(ClipContent(kind: .text, text: "b\(index)"), source: nil, at: secondNoon.addingTimeInterval(Double(index - 300)))
+        }
+        let clock = TestClock(secondNoon)
         let model = HistoryModel(store: store, now: { clock.now })
         model.didShow()
-        model.filters.timeRange = .today
+        model.cardsPerPage = 5
+        model.filters.timeRange = .yesterday
         model.selectLast()
-        #expect(model.items.count == 200)
+        #expect(model.items.map(\.id) == Array(firstDay[0..<200].reversed()))
         model.moveSelection(by: -199)
-        let first = model.items.first?.id
-        #expect(model.selectedID == first)
-        clock.now = try #require(Calendar.current.date(byAdding: .day, value: 1, to: noon))
-        model.moveSelection(by: -1)
-        model.movePage(by: -1)
-        #expect(model.items.count == 200 && model.selectedID == first)
+        #expect(model.selectedID == firstDay[199])
+        clock.now = try #require(Calendar.current.date(byAdding: .day, value: 1, to: secondNoon))
+        if byPage { model.movePage(by: -1) } else { model.moveSelection(by: -1) }
+        #expect(model.items.count == 300 && Set(model.items.map(\.id)) == Set(firstDay))
+        #expect(model.selectedID.map(Set(firstDay).contains) == true)
     }
 
-    /// 一屏 5 张、选中第 3 张、预览里把它改成第 8 张的文字，⌥→：第 8 张被合并掉，选中的还是第 3 张，
-    /// 列表不翻过去，第 3 张留在原来的格子里，不被滚出屏幕。
+    /// 一屏 5 张、屏幕从第 6 张开始、选中第 8 张，预览里把它改成第 13 张的文字，⌥→：第 13 张被合并掉，选中的还是第 8 张，
+    /// 列表不翻过去，第 8 张留在原来的格子里（最左边还是第 6 张），不被滚出屏幕，也不回到最前面。
     @Test func pagingWhenTheTargetIsMergedKeepsTheSelectedCardOnScreen() throws {
         let store = try ClipStore(path: ":memory:")
         var ids: [Int64] = []
@@ -415,16 +421,18 @@ import PasteMeCore
         let model = HistoryModel(store: store)
         model.didShow()
         model.cardsPerPage = 5
-        model.moveSelection(by: 2)
-        let third = ids[12], eighth = ids[7]
-        #expect(model.selectedID == third)
+        model.moveSelection(by: 7)
+        model.firstVisibleCard = 5
+        // 列表从新到旧：第 n 张是 ids[15 - n]。
+        let sixth = ids[9], eighth = ids[7], thirteenth = ids[2]
+        #expect(model.selectedID == eighth)
         model.onSelectionChange = { [model] in
-            if model.selectedID == eighth { model.saveEdits(of: third, text: "c7", rtf: nil, title: nil) }
+            if model.selectedID == thirteenth { model.saveEdits(of: eighth, text: "c2", rtf: nil, title: nil) }
         }
         model.movePage(by: 1)
-        #expect(!model.items.contains { $0.id == eighth })
-        #expect(model.selectedID == third)
-        #expect(model.scrollJump?.id == ids[14])
+        #expect(!model.items.contains { $0.id == thirteenth })
+        #expect(model.selectedID == eighth)
+        #expect(model.scrollJump?.id == sixth)
     }
 
     /// ⌘→ 选中最后一张时预览先保存，正好和最后一张合并：滚到留下的那张，不滚向被删掉的。
@@ -468,6 +476,97 @@ import PasteMeCore
         #expect(model.query.isEmpty)
         #expect(model.selectedID == ids[1])
         #expect(model.items.contains { $0.id == ids[1] })
+    }
+
+    // MARK: - Codex 第六轮审查（PR #95）
+
+    /// 搜索「筛选」时预览里把甲改成乙的文字，再右键乙「编辑…」：保存时甲乙合并、乙被删掉，改过的甲不再符合搜索，
+    /// 面板改选了丙（预览跟着换到丙）。要打开的是留下的甲（保存前预览里的那条），不是丙。
+    @Test func openingAClipMergedAwayWhileSearchingOpensTheOneThatWasShown() throws {
+        let store = try ClipStore(path: ":memory:")
+        let a = try store.insert(ClipContent(kind: .text, text: "筛选甲"), source: nil, at: Date(timeIntervalSince1970: 3))
+        try store.setTitle("保留", id: a)
+        let b = try store.insert(ClipContent(kind: .text, text: "乙"), source: nil, at: Date(timeIntervalSince1970: 2))
+        try store.setTitle("筛选乙", id: b)
+        let c = try store.insert(ClipContent(kind: .text, text: "筛选丙"), source: nil, at: Date(timeIntervalSince1970: 1))
+        let model = HistoryModel(store: store)
+        model.didShow()
+        model.query = "筛选"
+        #expect(model.items.map(\.id) == [a, b, c] && model.selectedID == a)
+        let card = try #require(model.items.first { $0.id == b })
+        model.saveEdits(of: a, text: "乙", rtf: nil, title: "保留")
+        #expect(model.selectedID == c)
+        let opened = try #require(model.clipToOpen(card, after: a))
+        #expect(opened.id == a && opened.title == "保留")
+    }
+
+    /// 预览里改了甲的标题，再右键甲「编辑…」：载入刚存的标题，不是右键时卡片上的旧标题，不然之后保存会把旧标题写回去。
+    /// ⌘N 写下和乙相同的文字、起了标题，再右键乙时也一样。
+    @Test func openingAClipReadsTheTitleSavedJustBefore() throws {
+        let store = try ClipStore(path: ":memory:")
+        let a = try store.insert(ClipContent(kind: .text, text: "甲"), source: nil, at: Date(timeIntervalSince1970: 2))
+        try store.setTitle("旧标题", id: a)
+        let b = try store.insert(ClipContent(kind: .text, text: "乙"), source: nil, at: Date(timeIntervalSince1970: 1))
+        let model = HistoryModel(store: store)
+        model.didShow()
+        let cardA = try #require(model.items.first { $0.id == a })
+        let cardB = try #require(model.items.first { $0.id == b })
+        model.saveEdits(of: a, text: nil, rtf: nil, title: "新标题")
+        #expect(model.clipToOpen(cardA, after: a)?.title == "新标题")
+        model.addText("乙", rtf: nil, title: "起的标题")
+        let opened = try #require(model.clipToOpen(cardB, after: nil))
+        #expect(opened.id == b && opened.title == "起的标题")
+    }
+
+    /// 右键「添加标题」先关掉预览，关的时候存下了预览里改的标题：输入框里是这个新标题，不是右键时的。
+    @Test func renamingAfterTheClosingPreviewSavedATitleStartsFromIt() throws {
+        let card = try #require(model.items.first)
+        model.onWillEditTitle = { [model] in model.saveEdits(of: card.id, text: nil, rtf: nil, title: "新标题") }
+        model.rename(card)
+        #expect(model.titleEditingID == card.id && model.titleDraft == "新标题")
+    }
+
+    /// 201 条、选中第 3 张，预览里把它改成最后一张的文字，⌘→：要重新读末尾一段，选中最后一张时预览先保存、和它合并，
+    /// 改选留下的第 3 张。之后不再改选读出的最后一张，滚到第 3 张。
+    @Test func jumpingToTheEndThatRereadsWhenTheLastCardIsMergedKeepsTheOneLeft() throws {
+        let store = try ClipStore(path: ":memory:")
+        var ids: [Int64] = []
+        for index in 0..<201 {
+            ids.append(try store.insert(ClipContent(kind: .text, text: "c\(index)"), source: nil, at: Date(timeIntervalSince1970: Double(index))))
+        }
+        let model = HistoryModel(store: store)
+        model.didShow()
+        model.moveSelection(by: 2)
+        let edited = ids[198], last = ids[0]
+        #expect(model.selectedID == edited && !model.items.contains { $0.id == last })
+        model.onSelectionChange = { [model] in
+            if model.selectedID == last { model.saveEdits(of: edited, text: "c0", rtf: nil, title: nil) }
+        }
+        model.selectLast()
+        #expect(!model.items.contains { $0.id == last })
+        #expect(model.selectedID == edited && model.scrollJump?.id == edited)
+    }
+
+    /// 351 条全是置顶的，删掉一条、在搜索不到它时撤销（读它附近的一段），再往前读到开头：没置顶的一条都没有，
+    /// 之后照样按至少 200 条没置顶的去读，新复制的出现在列表里。
+    @Test func readingBackToTheTopWithOnlyPinnedClipsStillShowsNewCopies() throws {
+        let store = try ClipStore(path: ":memory:")
+        for index in 0..<351 {
+            let id = try store.insert(ClipContent(kind: .text, text: "p\(index)"), source: nil, at: Date(timeIntervalSince1970: Double(index)))
+            try store.setPinnedToTop(true, id: id)
+        }
+        let model = HistoryModel(store: store)
+        model.didShow()
+        model.moveSelection(by: 250)
+        model.delete()
+        model.query = "完全不匹配的文字"
+        model.undoDelete()
+        #expect(model.query.isEmpty && model.items.count < 351)
+        model.moveSelection(by: -101)
+        #expect(model.items.count == 351)
+        let copied = try store.insert(ClipContent(kind: .text, text: "新复制的"), source: nil, at: Date(timeIntervalSince1970: 1_000))
+        model.reload()
+        #expect(model.items.contains { $0.id == copied })
     }
 }
 

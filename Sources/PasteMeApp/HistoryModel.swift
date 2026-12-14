@@ -598,7 +598,9 @@ final class HistoryModel {
                 pinnedCount = try store.pinnedToTopCount(matching: query)
                 query.limit = historyLimit + pinnedCount
             }
-            return try store.items(matching: query)
+            let found = try store.items(matching: query)
+            listTimeBounds = (query.createdFrom, query.createdBefore)
+            return found
         } catch {
             NSLog("PasteMe: 读取历史失败：\(error)")
             return []
@@ -676,11 +678,13 @@ final class HistoryModel {
             resetWindow()
             let newItems = fetchItems()
             apply(newItems, selecting: newItems.first?.id)
+        } else if let first = items.first {
+            selectedID = first.id
         }
-        guard let first = items.first else { return }
-        selectedID = first.id
-        // 预览开着时改选中项会先保存，可能正好和它合并、把它删掉：`saveEdits` 改选了留下的那条，滚到那条。
-        jump(to: selectedID ?? first.id, edge: .leading)
+        // 预览开着时改选中项会先保存，可能正好和它合并、把它删掉：`saveEdits` 改选了留下的那条，滚到那条，
+        // 不再改选第一张。
+        guard let selectedID else { return }
+        jump(to: selectedID, edge: .leading)
     }
 
     /// ⌘→：选中整个列表的最后一张。「历史」是分批读的，要读到整个历史（或当前搜索结果）的最后一条，
@@ -698,10 +702,11 @@ final class HistoryModel {
             }
             let newItems = fetchItems()
             apply(newItems, selecting: newItems.last?.id)
+        } else if let last = items.last {
+            selectedID = last.id
         }
-        guard let last = items.last else { return }
-        selectedID = last.id
-        jump(to: selectedID ?? last.id, edge: .trailing)
+        guard let selectedID else { return }
+        jump(to: selectedID, edge: .trailing)
     }
 
     /// ⌥← ⌥→：选中的卡片往前、往后移一屏能完整显示的张数，到了开头或末尾就停住。翻到已读部分的一头时接着读。
@@ -755,7 +760,8 @@ final class HistoryModel {
         let expected = windowStart > 0 ? windowLength : historyLimit + pinnedCount
         guard items.count >= expected else { return }
         let count = max(Self.defaultLimit, index - items.count + 1 + Self.revealMargin)
-        guard let more = fetchSlice(from: windowStart + items.count, count: count), !more.isEmpty else { return }
+        guard let more = fetchSlice(continuingQuery, from: windowStart + items.count, count: count, excluding: items),
+              !more.isEmpty else { return }
         if windowStart > 0 { windowLength += more.count } else { historyLimit += more.count }
         apply(items + more)
     }
@@ -763,39 +769,63 @@ final class HistoryModel {
     /// 只读了末尾一段时往前接着读至少 `count` 条（不少于 `defaultLimit`）。读到开头后回到从头读。没有可读的时返回 false。
     private func readEarlier(_ count: Int) -> Bool {
         guard pinboardID == nil, windowStart > 0 else { return false }
+        let query = continuingQuery
         let start = max(0, windowStart - max(count, Self.defaultLimit))
         // 读失败时什么都不变：不然没读到的这一段被记成读过了，之后再往前读会跳过它。
-        guard let earlier = fetchSlice(from: start, count: windowStart - start) else { return false }
-        windowLength += windowStart - start
-        windowStart = start
-        apply(earlier + items)
-        if start == 0 { continueFromTheTop() }
+        guard let earlier = fetchSlice(query, from: start, count: windowStart - start, excluding: items) else { return false }
+        guard start == 0 else {
+            windowLength += windowStart - start
+            windowStart = start
+            apply(earlier + items)
+            return true
+        }
+        guard let fromTheTop = continuedFromTheTop(earlier + items, query) else { return false }
+        windowStart = 0
+        windowLength = 0
+        pinnedCount = fromTheTop.pinned
+        historyLimit = max(Self.defaultLimit, fromTheTop.items.count - fromTheTop.pinned)
+        apply(fromTheTop.items)
         return true
     }
 
-    /// 往前读到了开头：改成从头读的记法。从头读时置顶的全部读出、排在前面，`historyLimit` 只数没置顶的
-    /// （`pinnedCount` 另外数）。置顶的可能比已经读出的还多（读出的全是置顶的），没置顶的也可能一条都没读到：
-    /// 往后补上，到置顶的全部读出、没置顶的至少 `defaultLimit` 条为止。不然 `readMore` 算的「该读满多少条」
-    /// 和已读的对不上，之后再也不往后读；重新读取时也只读得出置顶的，新复制的看不到。
-    /// 已经读出的留着、只往后补：不整个重读，列表不会变短（重读失败、「今天」过了午夜时会变空），也不用把几千条重读一遍。
-    private func continueFromTheTop() {
-        let pinned = (try? store.pinnedToTopCount(matching: currentQuery)) ?? 0
-        let wanted = pinned + max(items.count - pinned, Self.defaultLimit)
-        if items.count < wanted, let more = fetchSlice(from: items.count, count: wanted - items.count), !more.isEmpty {
-            apply(items + more)
+    /// 往前读到了开头，要改成从头读的记法：从头读时置顶的全部读出、排在前面，`historyLimit` 只数没置顶的
+    /// （`pinnedCount` 另外数），和平常一样至少 `defaultLimit` 条。置顶的可能比已经读出的还多（读出的全是置顶的），
+    /// 没置顶的也可能一条都没读到：往后补上，到置顶的全部读出、没置顶的至少 `defaultLimit` 条为止，
+    /// 不然 `readMore` 算的「该读满多少条」和已读的对不上，之后再也不往后读。
+    /// 已经读出的留着、只往后补：不整个重读，列表不会变短（重读失败时会变空），也不用把几千条重读一遍。
+    /// 数置顶的、往后补读失败时为 nil：什么都不变，下次往前移时再试。
+    private func continuedFromTheTop(_ loaded: [ClipItem], _ query: ClipQuery) -> (items: [ClipItem], pinned: Int)? {
+        let pinned: Int
+        do {
+            pinned = try store.pinnedToTopCount(matching: query)
+        } catch {
+            NSLog("PasteMe: 读取历史失败：\(error)")
+            return nil
         }
-        pinnedCount = pinned
-        historyLimit = max(0, items.count - pinned)
-        windowLength = 0
+        let wanted = pinned + max(loaded.count - pinned, Self.defaultLimit)
+        guard loaded.count < wanted else { return (loaded, pinned) }
+        guard let more = fetchSlice(query, from: loaded.count, count: wanted - loaded.count, excluding: loaded) else { return nil }
+        return (loaded + more, pinned)
     }
 
-    /// 当前结果里从第 `start` 条起的 `count` 条，去掉已经在列表里的：面板开着时可能刚记下了新的条目，后面的都往后挪了一位。
-    /// 读失败时为 nil。
-    private func fetchSlice(from start: Int, count: Int) -> [ClipItem]? {
+    /// 列表读出来时的时间范围（「今天」「昨天」这类筛选），见 `continuingQuery`。
+    @ObservationIgnored private var listTimeBounds: (from: Date?, before: Date?) = (nil, nil)
+
+    /// 接着往前、往后读用的查询条件：时间范围沿用列表读出来时的。面板开着跨过午夜时「今天」「昨天」换了一天，
+    /// 按新的一天接着读的话，列表里是两天的条目拼在一起，选中、粘贴的可能是筛选范围以外的。下一次重新读取时整个换成新的一天。
+    private var continuingQuery: ClipQuery {
         var query = currentQuery
+        (query.createdFrom, query.createdBefore) = listTimeBounds
+        return query
+    }
+
+    /// `query` 的结果里从第 `start` 条起的 `count` 条，去掉 `loaded` 里已有的：面板开着时可能刚记下了新的条目，后面的都往后挪了一位。
+    /// 读失败时为 nil。
+    private func fetchSlice(_ query: ClipQuery, from start: Int, count: Int, excluding loaded: [ClipItem]) -> [ClipItem]? {
+        var query = query
         query.offset = start
         query.limit = count
-        let known = Set(items.map(\.id))
+        let known = Set(loaded.map(\.id))
         do {
             return try store.items(matching: query).filter { !known.contains($0.id) }
         } catch {
@@ -1221,7 +1251,8 @@ final class HistoryModel {
         commitTitle()
         onWillEditTitle()
         // 关掉预览时会保存预览里的修改，可能正好和这张合并、把它删掉了：没有标题栏可编辑了。
-        guard items.contains(where: { $0.id == item.id }) else { return }
+        // 也可能刚改了它的标题：输入框里放重新读出的标题，不是关预览之前的。
+        guard let item = items.first(where: { $0.id == item.id }) else { return }
         selectedID = item.id
         titleDraft = item.title ?? ""
         titleEditingID = item.id
@@ -1252,9 +1283,19 @@ final class HistoryModel {
         onPreview(.newText)
     }
 
-    /// 这个条目还在历史里吗。预览打开前先保存，保存时可能和它合并、把它删掉了。
-    func isStored(_ id: Int64) -> Bool {
-        ((try? store.item(id: id)) ?? nil) != nil
+    /// 预览要打开 `item`。打开前先保存了预览里原来那条（`shownID`）的修改：保存可能改了要打开的这条的标题
+    /// （⌘N 写下的文字和它相同时），也可能和它合并、把它删掉了（`ClipStore.updateText`）。从数据库重新读它，
+    /// 被删掉了就换成留下的那条（预览里原来那条），不然预览里没有内容，接着输入的字也存不下来。
+    /// 读不出来时为 nil，不打开：不能把读失败当成被删掉了，换成另一条。
+    func clipToOpen(_ item: ClipItem, after shownID: Int64?) -> ClipItem? {
+        do {
+            if let stored = try store.item(id: item.id) { return stored }
+            guard let shownID else { return nil }
+            return try store.item(id: shownID)
+        } catch {
+            NSLog("PasteMe: 读取条目失败：\(error)")
+            return nil
+        }
     }
 
     /// 完整内容，预览用。

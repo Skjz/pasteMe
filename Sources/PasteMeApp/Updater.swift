@@ -219,7 +219,7 @@ final class Updater {
         }
         // 自动安装时签名或安装包不对的版本（#86）：和没有签名的发布一样，不放进菜单、不加圆点；
         // 手动检查照样打开更新窗口，装的时候照样验签。
-        if settings.refusedAutoInstallVersion == release.version.description {
+        if settings.refusedAutoInstallVersions.contains(release.version.description) {
             available = nil
             if manual { release.canInstall ? offer(release) : warnUnsigned(release) }
             return
@@ -422,17 +422,14 @@ final class Updater {
     }
 
     /// 手动安装时签名或安装包不对：刚告诉用户不要装这一版，后台下好的同一版也不能再装；自动检查也不再提示、不再下载它。
-    /// 已经记着一个更新的被拒绝版本时留着它（旧的更新窗口里点了安装）：查到的是最新的发布，换成旧的那个的话，
-    /// 更新的那个又会被下载、提示。警告刚弹过：等着弹的就是这一版的话不再弹第二次；别的版本等着弹的警告留着。
+    /// 警告刚弹过：等着弹的就是这一版的话不再弹第二次；别的版本等着弹的警告留着。
     private func refuseByHand(_ release: UpdateRelease) {
         if pending?.release.version == release.version || downloadingVersion == release.version {
             cancelAutomaticInstall()
         }
         if available?.version == release.version { available = nil }
         let version = release.version.description
-        if settings.refusedAutoInstallVersion.flatMap(AppVersion.init).map({ $0 < release.version }) ?? true {
-            settings.refusedAutoInstallVersion = version
-        }
+        settings.refuseAutoInstall(of: version)
         if settings.refusalWarningVersion == version {
             settings.refusalWarningVersion = nil
             settings.refusalWarningReason = nil
@@ -472,7 +469,7 @@ final class Updater {
         let version = release.version.description
         return settings.checksForUpdates && settings.installsUpdatesAutomatically
             && settings.skippedUpdateVersion != version
-            && settings.refusedAutoInstallVersion != version
+            && !settings.refusedAutoInstallVersions.contains(version)
     }
 
     /// 在后台下载、验签，不开窗口、不提示，下载好以后等空闲。
@@ -562,7 +559,7 @@ final class Updater {
     /// 自动安装时被拒绝：不再自动试这一版，警告存着等用户回来。等着弹的警告只有一条，后来被拒绝的版本换掉它：
     /// 查到的总是最新的发布，后来的这一版更要紧。
     private func remember(refused version: String, reason: String?) {
-        settings.refusedAutoInstallVersion = version
+        settings.refuseAutoInstall(of: version)
         settings.refusalWarningVersion = version
         settings.refusalWarningReason = reason
     }
@@ -617,6 +614,7 @@ final class Updater {
             if awaitingRelaunch != nil {
                 awaitingRelaunch = nil
                 actions.relaunch(false)
+                relaunchDidNotQuit()
             } else if pending != nil {
                 installPending()
             }
@@ -695,6 +693,7 @@ final class Updater {
                 isInstalling = false
                 autoInstallTask = nil
                 actions.relaunch(false)
+                relaunchDidNotQuit()
             } else {
                 awaitingRelaunch = pending.release
                 startIdleChecks()
@@ -823,6 +822,12 @@ final class Updater {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("PasteMe-update-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory
+    }
+
+    /// 自动安装换好应用、`relaunch` 却回来了：重新打开用的 shell 没启动起来，PasteMe 不退出、接着运行，下次打开就是新版本。
+    /// 不再算正在自动安装，之后查到的版本照常有圆点和提示。退出流程等着时（`.terminateLater`）回来也一样，那时没有要提示的版本。
+    private func relaunchDidNotQuit() {
+        isAutoInstalling = false
     }
 
     /// 应用已经换成新的了：交给一个等这个进程结束的 shell 去打开它，然后退出。shell 启动不了时：用户点的安装（`interactive`）

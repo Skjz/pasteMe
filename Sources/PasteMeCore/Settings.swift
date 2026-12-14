@@ -205,15 +205,25 @@ public struct Settings {
         nonmutating set { defaults.set(newValue, forKey: Key.installsUpdatesAutomatically) }
     }
 
-    /// 签名对不上或安装包里的应用不对的版本（#86），自动安装和手动安装时发现的都算。不再自动试它，用户手动检查时照样提示。
-    /// 只记最后一个：查到的总是最新的发布，更早被拒绝的版本只有发布者撤掉后面的版本时才会再被查到。
-    public var refusedAutoInstallVersion: String? {
-        get { defaults.string(forKey: Key.refusedAutoInstallVersion) }
-        nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallVersion) }
+    /// 签名对不上或安装包里的应用不对的版本（#86），自动安装和手动安装时发现的都算。不再自动试它们，用户手动检查时照样提示。
+    /// 记几个，不只一个：发布者撤掉较新的版本以后，查到的又是更早被拒绝的那个，它也不能再被推荐、下载。
+    /// 加进来用 `refuseAutoInstall(of:)`，只留最近的 `refusedVersionsKept` 个。
+    public var refusedAutoInstallVersions: [String] {
+        get { defaults.stringArray(forKey: Key.refusedAutoInstallVersions) ?? [] }
+        nonmutating set { defaults.set(newValue, forKey: Key.refusedAutoInstallVersions) }
+    }
+
+    /// 被拒绝的版本记几个。拒绝很少见，更早的那些也不会再被查到。
+    public static let refusedVersionsKept = 10
+
+    /// 记下又一个被拒绝的版本，排在最后；已经记着的挪到最后。
+    public func refuseAutoInstall(of version: String) {
+        let others = refusedAutoInstallVersions.filter { $0 != version }
+        refusedAutoInstallVersions = Array((others + [version]).suffix(Self.refusedVersionsKept))
     }
 
     /// 自动安装被拒绝、还没给用户看警告的版本（#86）：等用户回来时弹，中间退出了下次打开接着等。
-    /// 和 `refusedAutoInstallVersion` 分开记：手动安装时被拒绝的版本警告当场弹过，记下它不盖掉另一个版本等着弹的警告。
+    /// 和 `refusedAutoInstallVersions` 分开记：手动安装时被拒绝的版本警告当场弹过，记下它不盖掉另一个版本等着弹的警告。
     public var refusalWarningVersion: String? {
         get { defaults.string(forKey: Key.refusalWarningVersion) }
         nonmutating set { defaults.set(newValue, forKey: Key.refusalWarningVersion) }
@@ -286,7 +296,7 @@ public struct Settings {
         static let lastUpdateCheck = "lastUpdateCheck"
         static let skippedUpdateVersion = "skippedUpdateVersion"
         static let installsUpdatesAutomatically = "installsUpdatesAutomatically"
-        static let refusedAutoInstallVersion = "refusedAutoInstallVersion"
+        static let refusedAutoInstallVersions = "refusedAutoInstallVersions"
         static let updatedFromVersion = "updatedFromVersion"
         static let refusalWarningVersion = "refusalWarningVersion"
         static let availableUpdateVersion = "availableUpdateVersion"

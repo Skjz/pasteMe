@@ -31,7 +31,7 @@ import Testing
     @Test func glassIsOnAndAutoInstallOffByDefaultAndBothPersist() {
         #expect(Settings(defaults: defaults).usesLiquidGlass == true)
         #expect(Settings(defaults: defaults).installsUpdatesAutomatically == false)
-        #expect(Settings(defaults: defaults).refusedAutoInstallVersion == nil)
+        #expect(Settings(defaults: defaults).refusedAutoInstallVersions.isEmpty)
         #expect(Settings(defaults: defaults).updatedFromVersion == nil)
         #expect(Settings(defaults: defaults).refusalWarningVersion == nil)
         #expect(Settings(defaults: defaults).refusalWarningReason == nil)
@@ -41,12 +41,22 @@ import Testing
         #expect(Settings(defaults: defaults).refusalWarningReason == "版本不对")
         Settings(defaults: defaults).usesLiquidGlass = false
         Settings(defaults: defaults).installsUpdatesAutomatically = true
-        Settings(defaults: defaults).refusedAutoInstallVersion = "0.4.0"
+        Settings(defaults: defaults).refuseAutoInstall(of: "0.4.0")
         Settings(defaults: defaults).updatedFromVersion = "0.3.1"
         #expect(Settings(defaults: defaults).usesLiquidGlass == false)
         #expect(Settings(defaults: defaults).installsUpdatesAutomatically == true)
-        #expect(Settings(defaults: defaults).refusedAutoInstallVersion == "0.4.0")
+        #expect(Settings(defaults: defaults).refusedAutoInstallVersions == ["0.4.0"])
         #expect(Settings(defaults: defaults).updatedFromVersion == "0.3.1")
+    }
+
+    /// 被拒绝的版本只留最近的几个；又被拒绝一次的挪到最后，不重复记。
+    @Test func refusedVersionsKeepTheLatestFew() {
+        let settings = Settings(defaults: defaults)
+        for minor in 0..<12 { settings.refuseAutoInstall(of: "0.\(minor).0") }
+        settings.refuseAutoInstall(of: "0.5.0")
+        let refused = settings.refusedAutoInstallVersions
+        #expect(refused.count == Settings.refusedVersionsKept && Set(refused).count == refused.count)
+        #expect(refused.last == "0.5.0" && !refused.contains("0.1.0") && refused.contains("0.11.0"))
     }
 
     @Test func cursorStyleIsBreatheByDefault() {

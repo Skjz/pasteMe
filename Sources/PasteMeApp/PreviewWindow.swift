@@ -132,13 +132,15 @@ final class PreviewController: NSObject, NSWindowDelegate {
 
     /// 按 `request` 打开预览，放在 `panelFrame`（面板的位置）上方。
     func open(_ request: PreviewRequest, above panelFrame: NSRect) {
+        // 保存前记下预览里原来是哪一条：保存时面板可能改选别的卡片（改过的这条不再符合搜索），预览跟着换（`follow`）。
+        let shownID = isVisible ? state.item?.id : nil
         if isVisible { saveEdits() }
         switch request {
         case .show(let item):
-            guard let item = stillStored(item) else { return }
+            guard let item = model.clipToOpen(item, after: shownID) else { return }
             state.load(item, content: model.content(of: item.id))
         case .edit(let item):
-            guard let item = stillStored(item) else { return }
+            guard let item = model.clipToOpen(item, after: shownID) else { return }
             state.load(item, content: model.content(of: item.id), editing: true)
         case .newText:
             state.load(nil, content: nil)
@@ -172,20 +174,12 @@ final class PreviewController: NSObject, NSWindowDelegate {
     }
 
     /// 选中的卡片变了：保存当前的修改，换成新的条目。正在新建文本时不换。
-    /// 打开前先保存了预览里的修改，可能正好和要打开的这条合并、把它删掉了（`ClipStore.updateText`）：
-    /// 这时接着显示留下的那条（预览里原来那条），不然预览里没有内容，接着输入的字也存不下来。
-    private func stillStored(_ item: ClipItem) -> ClipItem? {
-        if model.isStored(item.id) { return item }
-        guard let shown = state.item, model.isStored(shown.id) else { return nil }
-        return model.items.first { $0.id == shown.id } ?? shown
-    }
-
     func follow(_ item: ClipItem?) {
         guard isVisible, !state.isNewText, let item, item.id != state.item?.id else { return }
         saveEdits()
         // 保存时可能和要换的这条合并了：它被删掉，面板改选了留下的那条（`HistoryModel.saveEdits`），预览接着显示留下的这条。
-        // 换成被删掉的那条的话，预览里没有内容，接着输入的字也存不下来。
-        guard model.items.contains(where: { $0.id == item.id }) else { return }
+        // 换成被删掉的那条的话，预览里没有内容，接着输入的字也存不下来。用重新读出的这条：标题可能刚改过。
+        guard let item = model.items.first(where: { $0.id == item.id }) else { return }
         state.load(item, content: model.content(of: item.id))
         showWebPage(after: WebPreviewLoader.followDelay)
         if let panelFrame { place(above: panelFrame) }
