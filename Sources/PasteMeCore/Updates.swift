@@ -25,12 +25,12 @@ public struct AppVersion: Comparable, CustomStringConvertible, Sendable {
 }
 
 /// GitHub 上最新的一次发布：版本、发布说明、DMG 和它的签名（`scripts/update-signing.swift` 生成的 `.dmg.sig`）。
-/// 缺了 DMG 或签名的发布（0.1.0 发布时还没有签名）照样告诉用户，只是不能自动安装，要去发布页下载。
+/// 缺了 DMG 或签名的发布不能安装：自动检查不提示，手动检查只警告，不给发布页（ADR 0010）。
 public struct UpdateRelease: Equatable, Sendable {
     public let version: AppVersion
     /// 发布说明的 Markdown。
     public let notes: String
-    /// 发布页，自动安装不了时让用户去这里下载。
+    /// 发布页。「已更新到」的提示点开它看发布说明；更新流程不让用户去这里下载。
     public let page: URL
     public let dmg: URL?
     public let signature: URL?
@@ -297,7 +297,7 @@ public struct UpdateInstaller: Sendable {
         self.app = app
     }
 
-    /// 这里不能自动安装的原因，能安装时为 nil。界面这时改为打开发布页。
+    /// 这里不能换应用的原因，能换时为 nil。界面这时改为下载安装包，验签、检查后交给用户。
     public var unavailableReason: String? {
         let path = app.path
         if path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") {
@@ -337,7 +337,7 @@ public struct UpdateInstaller: Sendable {
         try check(source, version: version, bundleID: bundleID)
     }
 
-    /// 从 DMG 里取出应用、检查，再换掉 `app`。
+    /// 从 DMG 里取出应用、检查，再换掉 `app`。磁盘上的 `app` 已经是这一版或更新的时不换，也不报错。
     public func install(dmg: URL, expecting version: AppVersion, bundleID: String = AppVariant.releaseBundleID) throws {
         let staging = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: app, create: true)
         defer { try? FileManager.default.removeItem(at: staging) }
@@ -351,6 +351,8 @@ public struct UpdateInstaller: Sendable {
             try Self.run("/usr/bin/ditto", [source.path, staged.path])
         }
         try Self.check(staged, version: version, bundleID: bundleID)
+        // 换之前最后看一次：用户可能在下载、拷贝的这段时间里自己装了同一版或更新的，不能把它换回旧版本。
+        if let onDisk = installedVersion, onDisk >= version { return }
         _ = try FileManager.default.replaceItemAt(app, withItemAt: staged)
     }
 

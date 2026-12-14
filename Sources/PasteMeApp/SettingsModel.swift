@@ -189,7 +189,8 @@ final class SettingsModel {
     func setChecksForUpdates(_ on: Bool) {
         settings.checksForUpdates = on
         checksForUpdates = on
-        if on { onAutoUpdateChange() }
+        // 自动安装只在打开了自动检查时有效：关掉自动检查时，正在进行的自动安装也取消。
+        if on { onAutoUpdateChange() } else { onAutoInstallChange(false) }
     }
 
     /// 自动安装更新（#86）只有打开了自动检查时才能打开，视图里这时是灰的，这里也不接受。

@@ -283,8 +283,17 @@ enum PanelKeymap {
             default: break
             }
         }
-        if combo.modifiers == [.shift], combo.keyCode == kVK_Return || combo.keyCode == kVK_ANSI_KeypadEnter {
-            return "以纯文本粘贴"
+        // `@` 候选列表、预览开着时，下面这些键比面板内快捷键先处理（见 `action`），
+        // 录成面板内快捷键的话那时用不了：候选列表不看 ⇧，预览里的 esc 不看修饰键、空格只要没按 ⌘。
+        if combo.keyCode == kVK_Escape { return "关闭预览" }
+        if combo.keyCode == kVK_Space, !combo.modifiers.contains(.command) { return "关闭预览" }
+        if combo.modifiers == [.shift] {
+            switch combo.keyCode {
+            case kVK_Return, kVK_ANSI_KeypadEnter: return "以纯文本粘贴"
+            case kVK_Tab: return "选中候选项"
+            case kVK_UpArrow, kVK_DownArrow: return "在候选项之间移动"
+            default: break
+            }
         }
         return nil
     }

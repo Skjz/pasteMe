@@ -39,8 +39,11 @@ final class Updater {
     @ObservationIgnored var onBadgeChange: () -> Void = {}
     /// 自动安装等的空闲（#86）：面板、Paste Stack 都关着，没有还在后台算的转换（`busy`，例如大文件的哈希，
     /// 收起面板后还在算），`idleThreshold` 以上没有键盘鼠标操作。粘贴都在面板开着时或者刚按过键时发生，不另外看。
-    nonisolated static func isIdle(panelVisible: Bool, pasteStackActive: Bool, busy: Bool, secondsSinceInput: TimeInterval) -> Bool {
-        !panelVisible && !pasteStackActive && !busy && secondsSinceInput >= idleThreshold
+    /// 暂停记录时（`recordingPaused`）也不算：暂停的期限只在这个进程里，重新打开后会马上恢复记录，用户回来复制的东西就记下了。
+    nonisolated static func isIdle(
+        panelVisible: Bool, pasteStackActive: Bool, recordingPaused: Bool = false, busy: Bool, secondsSinceInput: TimeInterval
+    ) -> Bool {
+        !panelVisible && !pasteStackActive && !recordingPaused && !busy && secondsSinceInput >= idleThreshold
     }
 
     /// 多久没有键盘鼠标操作算空闲。
@@ -48,8 +51,17 @@ final class Updater {
 
     /// Mac 现在空闲、可以换应用重新打开了吗（#86），`AppDelegate` 按 `isIdle(panelVisible:…)` 接上。
     @ObservationIgnored var isIdle: () -> Bool = { false }
-    /// 用户在电脑前（刚有过键盘鼠标操作）：自动安装失败的警告、「已更新到」都等到这时再弹，不在用户离开时弹。
-    @ObservationIgnored var userIsBack: () -> Bool = { true }
+    /// 用户在电脑前：`since` 以后有过键盘鼠标操作。自动安装失败的警告、「已更新到」都等到这时再弹，不在用户离开时弹。
+    /// `AppDelegate` 按 `isBack(secondsSinceInput:since:)` 接上。
+    @ObservationIgnored var userIsBack: (_ since: Date) -> Bool = { _ in true }
+    /// 「已更新到」、失败的警告从什么时候开始等用户回来：新版本启动时、自动安装被拒绝时。
+    @ObservationIgnored private var waitingSince = Date()
+
+    /// 从 `since` 起有过键盘鼠标操作。只看最近几秒的话，用户点了一下就开始读东西，会一直被当作不在；
+    /// 只看一个固定的时间窗口的话，用户离开前的最后几下也会被当作回来了。
+    nonisolated static func isBack(secondsSinceInput: TimeInterval, since: Date, now: Date = Date()) -> Bool {
+        secondsSinceInput < now.timeIntervalSince(since)
+    }
     /// 等空闲时每隔多久看一次。测试设成 nil，自己调用 `tick()`。
     @ObservationIgnored var idleCheckInterval: TimeInterval? = 30
 
@@ -107,8 +119,11 @@ final class Updater {
     @ObservationIgnored private var windowVersion: AppVersion?
     @ObservationIgnored private var offerVersion: AppVersion?
     @ObservationIgnored private(set) var pending: PendingInstall?
-    /// 已经换好了应用，等空闲时重新打开（#86）：安装的途中用户回来了，不在用户眼前重启。
-    @ObservationIgnored private(set) var installedAwaitingRelaunch = false
+    /// 已经换成了这个版本，等空闲时重新打开（#86）：安装的途中用户回来了，不在用户眼前重启。
+    @ObservationIgnored private var awaitingRelaunch: UpdateRelease?
+    var installedAwaitingRelaunch: Bool { awaitingRelaunch != nil }
+    /// 正在退出（`installBeforeQuit`）：正在换应用的那个任务做完以后不再重新打开。
+    @ObservationIgnored private var isQuitting = false
     /// 刚由自动安装换成了这个版本，等用户回来时说一声「已更新到」。
     @ObservationIgnored private(set) var pendingAnnouncement: AppVersion?
     @ObservationIgnored private var installTask: Task<Void, Never>?
@@ -178,9 +193,21 @@ final class Updater {
             if manual { inform("检查更新失败", "连不上 GitHub：\(error.localizedDescription)") }
             return
         }
+        // 下载好、等着装的版本不再是查到的这一个（查到了更新的、发布被撤回、签名没了）：不装它。
+        // 查到的是同一个能装的版本时不动；自动检查查到更新的会在下面重新下载。
+        if let staged = pending?.release.version ?? downloadingVersion,
+           release?.version != staged || release?.canInstall != true {
+            cancelAutomaticInstall()
+        }
         guard let release, release.isWorthOffering(current: current, skipped: settings.skippedUpdateVersion, manual: manual) else {
             available = nil
             if manual { inform("PasteMe \(current) 已经是最新版本", "") }
+            return
+        }
+        // 磁盘上已经是这一版或者更新的了（自动安装换好了在等重启，或者用户自己装了）：不再提示安装，重新打开就是新版本。
+        if let onDisk = actions.installedVersion(), onDisk >= release.version {
+            available = nil
+            if manual { inform("PasteMe \(onDisk) 已经装好了", "重新打开 PasteMe 就是新版本。") }
             return
         }
         // 自动安装时签名或安装包不对的版本（#86）：和没有签名的发布一样，不放进菜单、不加圆点；
@@ -257,7 +284,8 @@ final class Updater {
 
     /// 更新窗口里点了「安装并重新打开」或「下载安装包」：同一个窗口换成进度。
     func startInstall(_ release: UpdateRelease) {
-        guard !isInstalling else { return }
+        // `isInstalling` 要等任务开始跑才设上，连点两下时靠 `installTask` 挡住第二个。
+        guard !isInstalling, installTask == nil else { return }
         installTask = Task { await install(release, replacing: installReason(release) == nil) }
     }
 
@@ -271,6 +299,8 @@ final class Updater {
             self.pending = nil
             isAutoInstalling = false
         }
+        // 已经换好、在等重启的也不重启了，下次打开就是它。
+        if awaitingRelaunch?.version == release.version { awaitingRelaunch = nil }
     }
 
     /// 发布里没有签名：可能不是发布者传的（拿到 GitHub 发布权限的人故意不传 `.sig`），所以不给下载页面，
@@ -336,6 +366,7 @@ final class Updater {
             return
         } catch let error as UpdateError where Self.isRefusal(error) {
             window?.close()
+            refuseByHand(release, reason: Self.refusalReason(error))
             warn(version: release.version.description, reason: Self.refusalReason(error))
             return
         } catch {
@@ -378,6 +409,18 @@ final class Updater {
         alert.runModal()
     }
 
+    /// 手动安装时签名或安装包不对：刚告诉用户不要装这一版，后台下好的同一版也不能再装；自动检查也不再提示它。
+    /// 警告刚弹过，不再存着等用户回来。
+    private func refuseByHand(_ release: UpdateRelease, reason: String?) {
+        if pending?.release.version == release.version || downloadingVersion == release.version {
+            cancelAutomaticInstall()
+        }
+        settings.refusedAutoInstallVersion = release.version.description
+        settings.refusedAutoInstallReason = reason
+        settings.pendingRefusalWarning = false
+        if available?.version == release.version { available = nil }
+    }
+
     /// 进度是从后台一条条送回主线程的，只往前走，晚到的旧进度不用。
     private func downloaded(_ received: Int64, of total: Int64?) {
         guard case .downloading(let shown, _) = step, received >= shown else { return }
@@ -396,7 +439,7 @@ final class Updater {
     /// 也没有已经换好、在等重启的。正在下载或等着装一个旧版本时，查到更新的就换成它；同一个或更旧的不动。
     private func prepareAutomaticInstall(_ release: UpdateRelease) -> Bool {
         guard stillWanted(release), installReason(release) == nil, actions.isInApplicationsFolder(),
-              !installedAwaitingRelaunch, autoInstallTask == nil
+              awaitingRelaunch == nil, autoInstallTask == nil
         else { return false }
         if let staged = pending?.release.version ?? downloadingVersion {
             guard release.version > staged else { return false }
@@ -472,7 +515,7 @@ final class Updater {
             discard(pending)
             self.pending = nil
         }
-        installedAwaitingRelaunch = false
+        awaitingRelaunch = nil
         isAutoInstalling = false
     }
 
@@ -494,6 +537,7 @@ final class Updater {
         settings.refusedAutoInstallVersion = version
         settings.pendingRefusalWarning = true
         settings.refusedAutoInstallReason = reason
+        waitingSince = Date()
         if available?.version.description == version { available = nil }
         startIdleChecks()
     }
@@ -501,6 +545,7 @@ final class Updater {
     /// 启动时接着上次没做完的事：没说的「已更新到」、没弹的警告、上次查到还没装的新版本。
     /// 说话和弹窗都等用户在电脑前（`tick()`）；还没装的新版本马上再查一次，不等一天，菜单栏的圆点接着在。
     func resumeAfterLaunch() {
+        waitingSince = Date()
         if let from = settings.updatedFromVersion {
             if let current, let previous = AppVersion(from), current > previous {
                 pendingAnnouncement = current
@@ -511,6 +556,8 @@ final class Updater {
         }
         if let known = settings.availableUpdateVersion.flatMap(AppVersion.init) {
             if variant == .release, settings.checksForUpdates, let current, known > current {
+                // 这次没查成（断网）时不等一天：下一次每小时的自动检查接着查。查成了会重新记下时间。
+                settings.lastUpdateCheck = nil
                 checking = Task { await check(manual: false) }
             } else {
                 settings.availableUpdateVersion = nil
@@ -525,7 +572,7 @@ final class Updater {
     /// 每隔一会儿看一次：用户回来了就说「已更新到」、弹出等着的警告；Mac 空闲了就装好下载好的版本，或者重新打开已经换好的。
     /// 「已更新到」真的说出来以后才清掉记下的旧版本号，中间退出了下次打开接着等。
     func tick() {
-        if userIsBack() {
+        if userIsBack(waitingSince) {
             if let version = pendingAnnouncement {
                 pendingAnnouncement = nil
                 settings.updatedFromVersion = nil
@@ -536,18 +583,18 @@ final class Updater {
                 warn(version: version, reason: settings.refusedAutoInstallReason)
             }
         }
-        if let pending, !stillWanted(pending.release) {
+        if let staged = pending?.release ?? awaitingRelaunch, !stillWanted(staged) {
             cancelAutomaticInstall()
         }
         if autoInstallTask == nil, !isInstalling, isIdle() {
-            if installedAwaitingRelaunch {
-                installedAwaitingRelaunch = false
+            if awaitingRelaunch != nil {
+                awaitingRelaunch = nil
                 actions.relaunch(false)
             } else if pending != nil {
                 installPending()
             }
         }
-        if pending == nil, !installedAwaitingRelaunch, pendingAnnouncement == nil, !settings.pendingRefusalWarning {
+        if pending == nil, awaitingRelaunch == nil, pendingAnnouncement == nil, !settings.pendingRefusalWarning {
             idleTimer?.invalidate()
             idleTimer = nil
         }
@@ -607,11 +654,18 @@ final class Updater {
                 autoInstallFailed(pending.release, error)
                 return
             }
-            guard stillWanted(pending.release) else { return }
+            // 磁盘上已经是这一版了：菜单不再提示安装它。
+            if available?.version == pending.release.version { available = nil }
+            // 用户在等它做完好退出：不重新打开，下次打开就是新版本。
+            guard stillWanted(pending.release), !isQuitting else { return }
             if isIdle() {
+                // 先认为装完了再重启：重启会调用 `NSApp.terminate`，退出时（`needsTimeBeforeQuit`）不能还看到这个任务，
+                // 不然它要等自己做完，一直等到超时。
+                isInstalling = false
+                autoInstallTask = nil
                 actions.relaunch(false)
             } else {
-                installedAwaitingRelaunch = true
+                awaitingRelaunch = pending.release
                 startIdleChecks()
             }
         }
@@ -625,9 +679,16 @@ final class Updater {
     /// 退出前要不要先等一会儿：有下载好的安装包要装，或者正在换应用（换到一半退出，应用可能就坏了）。
     var needsTimeBeforeQuit: Bool { pending != nil || autoInstallTask != nil }
 
+    /// 要退出了（`applicationShouldTerminate` 里马上调用）：正在换应用的任务做完以后不再重新打开。
+    /// 不等 `installBeforeQuit` 开始跑再记：系统让 PasteMe 退出时，排在它前面的安装任务可能先接着跑。
+    func willQuit() {
+        isQuitting = true
+    }
+
     /// 退出 PasteMe 时：正在换应用的等它做完；下载好了却一直没有空闲的现在装上，下次打开就是新版本。
     /// 在后台做，最多等 `timeout` 秒，挂载卡住时也不会让 PasteMe 一直退不出去。
     func installBeforeQuit(timeout: TimeInterval = 60) async {
+        isQuitting = true
         if let running = autoInstallTask {
             if await !Self.wait(for: running, timeout: timeout) {
                 NSLog("PasteMe: 退出时等安装更新超过 \(Int(timeout)) 秒，先退出")

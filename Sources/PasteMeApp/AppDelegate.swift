@@ -141,8 +141,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
         updater.onBadgeChange = { [weak self] in self?.updateStatusIcon() }
         updater.isIdle = { [weak self] in self?.isIdleForUpdate ?? false }
-        // 每 30 秒看一次，看的是这段时间里有没有过操作；只看最近几秒的话，用户点了一下就开始读东西，会一直被当作不在。
-        updater.userIsBack = { Self.secondsSinceLastInput < 40 }
+        updater.userIsBack = { since in Updater.isBack(secondsSinceInput: Self.secondsSinceLastInput, since: since) }
         setUpMainMenu()
         setUpStatusItem()
         panel.prewarm()
@@ -270,7 +269,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         settingsModel.onCheckForUpdates = { [weak self] in self?.updater.checkNow() }
         settingsModel.onAutoUpdateChange = { [weak self] in self?.updater.checkIfDue() }
         settingsModel.onAutoInstallChange = { [weak self] on in
-            // 关掉时丢掉已经下好的安装包；打开时已经查到过新版本的话，不用等一天：马上再查一次，按新的设置处理。
+            // 关掉时（关掉自动检查也算）取消下载、丢掉已经下好的安装包、不再等着重启；
+            // 打开时已经查到过新版本的话，不用等一天：马上再查一次，按新的设置处理。
             guard on else {
                 self?.updater.cancelAutomaticInstall()
                 return
@@ -488,6 +488,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     /// 自动安装下载好了却一直没等到空闲（#86）：退出时在后台装上，下次打开就是新版本。最多等一分钟。
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard updater.needsTimeBeforeQuit else { return .terminateNow }
+        updater.willQuit()
         Task { [updater] in
             await updater.installBeforeQuit()
             NSApp.reply(toApplicationShouldTerminate: true)
@@ -591,6 +592,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         Updater.isIdle(
             panelVisible: panel.isVisible,
             pasteStackActive: pasteStack.stack.isActive,
+            recordingPaused: recorder.isPaused,
             busy: model.isBusy || airDrop.isSending,
             secondsSinceInput: Self.secondsSinceLastInput
         )

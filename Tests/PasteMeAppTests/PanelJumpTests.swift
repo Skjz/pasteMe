@@ -250,5 +250,82 @@ import PasteMeCore
         #expect(selectedIndex == 195)
         #expect(model.items.count > 200)
     }
-}
 
+    // MARK: - Codex 第三轮审查（PR #95）
+
+    /// 预览开着、改过的文字和另一条相同：翻页改选中项时预览先保存、合并掉一条，列表变短。不能接着拿旧下标取卡片。
+    @Test func pagingWhileThePreviewMergesTwoEntriesDoesNotCrash() throws {
+        let store = try ClipStore(path: ":memory:")
+        let older = try store.insert(ClipContent(kind: .text, text: "B"), source: nil, at: Date(timeIntervalSince1970: 1))
+        let newer = try store.insert(ClipContent(kind: .text, text: "A"), source: nil, at: Date(timeIntervalSince1970: 2))
+        let model = HistoryModel(store: store)
+        model.didShow()
+        model.cardsPerPage = 5
+        #expect(model.selectedID == newer)
+        model.onSelectionChange = { [model] in
+            if model.selectedID == older { model.saveEdits(of: newer, text: "B", rtf: nil, title: nil) }
+        }
+        model.movePage(by: 1)
+        #expect(model.items.map(\.id) == [newer])
+        #expect(model.selectedItem?.id == newer)
+    }
+
+    /// Pinboard 里搜索 x 时用 ⌘N 新建一条不含 x 的文本：清空搜索，新条目在列表里、被选中。
+    @Test func newTextInAPinboardThatDoesNotMatchTheSearchClearsIt() throws {
+        let board = try store.createPinboard(name: "工作", color: .blue)
+        try store.pin(ids[0], to: board.id)
+        model.reloadPinboards()
+        model.showTab(board.id)
+        model.query = "x"
+        model.addText("只有 y", rtf: nil, title: nil)
+        #expect(model.query.isEmpty)
+        #expect(model.selectedItem?.preview == "只有 y")
+    }
+
+    /// Pinboard 里移出一条、再搜索别的、⌘Z：放回的条目不符合搜索，清空搜索后选中它。
+    @Test func undoingInAPinboardWhileSearchingShowsTheRestoredEntry() throws {
+        let board = try store.createPinboard(name: "工作", color: .blue)
+        try store.pin(ids[0], to: board.id)
+        try store.pin(ids[1], to: board.id)
+        model.reloadPinboards()
+        model.showTab(board.id)
+        let y = try #require(model.items.first { $0.id == ids[1] })
+        model.delete(y)
+        model.query = "x"
+        model.undoDelete()
+        #expect(model.query.isEmpty)
+        #expect(model.selectedItem?.id == ids[1])
+    }
+
+    /// ⌘→ 以后选中最后一张，右键删掉它前面的一张：选中的还是原来那张，不跑到另一边的邻居上。
+    @Test func deletingTheCardBeforeTheSelectedOneKeepsTheSelection() throws {
+        model.selectLast()
+        let before = try #require(model.items.first { $0.id == ids[1] })
+        model.delete(before)
+        #expect(model.selectedID == ids[0])
+        #expect(model.selectedItem?.id == ids[0])
+    }
+
+    /// 删掉已读部分的最后一张、后面还有没读的：选中补上来的那张，不是前一张。
+    @Test func deletingTheLastLoadedCardSelectsTheOneThatTakesItsPlace() throws {
+        let last = try #require(model.items.last)
+        #expect(last.id == ids[Self.count - 200])
+        model.delete(last)
+        #expect(model.selectedID == ids[Self.count - 201])
+    }
+
+    /// 有置顶的条目时，从中间一段往前读到开头以后，还能接着往后读。
+    @Test func readingBackToTheTopWithAPinnedEntryStillReadsOn() throws {
+        try store.setPinnedToTop(true, id: ids[Self.count - 1])
+        model.reload()
+        model.moveSelection(by: 250)
+        model.delete()
+        model.selectFirst()
+        model.undoDelete()
+        model.moveSelection(by: -101)
+        let loaded = model.items.count
+        let index = try #require(selectedIndex)
+        model.moveSelection(by: loaded - index)
+        #expect(model.items.count > loaded)
+    }
+}

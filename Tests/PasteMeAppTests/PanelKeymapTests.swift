@@ -326,4 +326,22 @@ import Testing
         #expect(PanelKeymap.action(for: commandA, in: Self.searchEmpty, shortcuts: editCombo) == .run(.switchTab(by: 1)))
         #expect(PanelKeymap.action(for: commandA, in: Self.searching, shortcuts: editCombo) == .passThrough)
     }
+
+    /// `@` 候选列表、预览开着时比面板内快捷键先处理的键，录制时也算面板固定按键（Codex 第三轮审查）。
+    @Test func keysTheSuggestionsOrThePreviewTakeFirstCountAsFixed() {
+        func title(_ keyCode: Int, _ modifiers: KeyCombo.Modifiers) -> String? {
+            PanelKeymap.fixedShortcutTitle(for: KeyCombo(keyCode: keyCode, modifiers: modifiers))
+        }
+        #expect(title(kVK_Tab, [.shift]) == "选中候选项")
+        #expect(title(kVK_UpArrow, [.shift]) == "在候选项之间移动")
+        #expect(title(kVK_DownArrow, [.shift]) == "在候选项之间移动")
+        #expect(title(kVK_Escape, [.shift]) == "关闭预览")
+        #expect(title(kVK_Escape, [.command]) == "关闭预览")
+        #expect(title(kVK_Space, [.shift]) == "关闭预览")
+        #expect(title(kVK_Space, [.option]) == "关闭预览")
+        // 按着 ⌘ 的空格、⌃Tab 这些候选列表和预览不处理，可以录。
+        #expect(title(kVK_Space, [.command]) == nil)
+        #expect(title(kVK_Tab, [.control]) == nil)
+        #expect(title(kVK_UpArrow, [.option]) == nil)
+    }
 }

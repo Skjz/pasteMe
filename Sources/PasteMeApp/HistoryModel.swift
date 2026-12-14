@@ -339,7 +339,7 @@ final class HistoryModel {
         }
     }
 
-    /// 面板右上角提示里的切换标签按键（#69），例如 `"⌘← ⌘→ 切换标签"`；两项都清除了时为 nil。
+    /// 面板右上角提示里的切换标签按键（#69），例如 `"⌘[ ⌘] 切换标签"`；两项都清除了时为 nil。
     var tabShortcutHint: String? {
         let symbols = [PanelShortcutAction.previousTab, .nextTab].compactMap { tabSwitchShortcuts[$0]?.symbol }
         guard !symbols.isEmpty else { return nil }
@@ -657,9 +657,10 @@ final class HistoryModel {
         // 不从原来的位置滚过去。
         if current + offset < 0, readEarlier(-(current + offset)) {
             current = items.firstIndex { $0.id == selectedID } ?? 0
-            let next = max(current + offset, 0)
-            selectedID = items[next].id
-            jump(to: items[next].id, edge: .leading)
+            // 先取出 id 再改选中项：预览开着时改选中项会先保存预览里的修改，可能合并掉一条、重新读取，`items` 变短。
+            let next = items[max(current + offset, 0)].id
+            selectedID = next
+            jump(to: next, edge: .leading)
             return
         }
         let next = min(max(current + offset, 0), items.count - 1)
@@ -716,9 +717,10 @@ final class HistoryModel {
             current = items.firstIndex { $0.id == selectedID } ?? 0
         }
         let target = min(max(current + direction * step, 0), items.count - 1)
-        let firstShown = min(max(target - slot, 0), items.count - 1)
+        let firstShown = items[min(max(target - slot, 0), items.count - 1)].id
+        // 先取出 id 再改选中项：预览开着时改选中项会先保存预览里的修改，可能合并掉一条、重新读取，`items` 变短。
         selectedID = items[target].id
-        jump(to: items[firstShown].id, edge: .leading)
+        jump(to: firstShown, edge: .leading)
     }
 
     /// 卡片列表滚到了已读部分的一头（#90）：往后滚到最后一张时接着往后读；只读了末尾一段、往前滚到第一张时接着往前读，
@@ -764,7 +766,10 @@ final class HistoryModel {
         windowLength += windowStart - start
         windowStart = start
         if start == 0 {
-            historyLimit = max(Self.defaultLimit, windowLength)
+            // 从头读时 `historyLimit` 只数没置顶的，置顶的另外读（`pinnedCount`）。这一段里已经有置顶的了，
+            // 不减掉的话 `readMore` 会以为还没读满，之后再也不往后读。
+            pinnedCount = (try? store.pinnedToTopCount(matching: currentQuery)) ?? 0
+            historyLimit = max(0, windowLength - pinnedCount)
             windowLength = 0
         }
         apply(earlier + items)
@@ -788,22 +793,21 @@ final class HistoryModel {
 
     /// 让 `id` 这一条出现在列表里并选中，列表直接把它放到屏幕中间（#90）。只读了末尾一段、它在这一段外面时，
     /// 回到从头读或只读它附近的一段；它被当前的搜索、筛选排除时，先清空搜索和筛选，和「在历史里查看」一样。
-    /// Pinboard 整个读出来，不用找。撤销删除放回的、⌘N 新建的条目用它，不然选中的条目不在列表里，
+    /// Pinboard 整个读出来，不在列表里就是被搜索、筛选排除了，同样先清空。撤销删除放回的、⌘N 新建的条目用它，不然选中的条目不在列表里，
     /// 回车、⌘⌫ 会作用到列表的第一张上。
     private func reveal(_ id: Int64) {
         guard !items.contains(where: { $0.id == id }) else {
             selectedID = id
             return
         }
-        if pinboardID == nil {
+        if pinboardID != nil {
+            // Pinboard 是整个读出来的，不在列表里就是被搜索、筛选排除了。
+            clearSearchAndFilters()
+            apply(fetchItems(), selecting: id)
+        } else {
             var position = try? store.position(of: id, matching: currentQuery)
             if position == nil {
-                resetting = true
-                query = ""
-                filters = PanelFilters()
-                resetting = false
-                gaps = []
-                finishedGaps = []
+                clearSearchAndFilters()
                 position = try? store.position(of: id, matching: currentQuery)
             }
             if let position, position >= Self.defaultLimit {
@@ -820,6 +824,16 @@ final class HistoryModel {
         jumpToSelectionCount += 1
     }
 
+    /// 清空搜索词和筛选，不立即重新查询（调用的地方自己读）。
+    private func clearSearchAndFilters() {
+        resetting = true
+        query = ""
+        filters = PanelFilters()
+        resetting = false
+        gaps = []
+        finishedGaps = []
+    }
+
     // MARK: - 标签和 Pinboard
 
     /// 切换到「历史」（nil）或某个 Pinboard。搜索词和筛选条件保留，在新的标签里接着搜索；撤销记录清空。
@@ -834,7 +848,7 @@ final class HistoryModel {
         selectedID = items.first?.id
     }
 
-    /// ⌘← ⌘→，或面板开着时再按 ⇧⌘V：在「历史」和各个 Pinboard 之间切换，到头后从另一头接着。
+    /// ⌘[ ⌘]（默认，可以改），或面板开着时再按 ⇧⌘V：在「历史」和各个 Pinboard 之间切换，到头后从另一头接着。
     func cycleTab(by offset: Int) {
         let tabs: [Int64?] = [nil] + pinboards.map(\.id)
         let current = tabs.firstIndex(of: pinboardID) ?? 0
@@ -1473,6 +1487,9 @@ final class HistoryModel {
     func delete(_ item: ClipItem? = nil) {
         guard let item = item ?? selectedItem else { return }
         let index = items.firstIndex { $0.id == item.id }
+        // 原来位置上的下一个，按 id 记下：只读了末尾一段时，重新读取后这一段可能整体挪了一格，按下标选会选到另一边的卡片上。
+        // 删的是已读部分的最后一张时没有下一个，按下标选：后面还有没读的就是补上来的那张，没有了就是前一张。
+        let neighbor = index.flatMap { index in index + 1 < items.count ? items[index + 1].id : nil }
         let removal: Removal?
         do {
             if let pinboardID {
@@ -1505,7 +1522,9 @@ final class HistoryModel {
             if played {
                 gaps.append(item)
             }
-            if let index, !items.isEmpty {
+            if let neighbor, items.contains(where: { $0.id == neighbor }) {
+                selectedID = neighbor
+            } else if let index, !items.isEmpty {
                 selectedID = items[min(index, items.count - 1)].id
             }
         }

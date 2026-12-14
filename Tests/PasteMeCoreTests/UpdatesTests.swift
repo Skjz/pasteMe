@@ -227,6 +227,17 @@ import Testing
         #expect(!mounted.contains(directory.path))
     }
 
+    /// 磁盘上的应用已经比要装的新（用户在下载、拷贝时自己装了）：不换回旧版本，也不报错（Codex 第三轮审查）。
+    @Test func installerDoesNotReplaceANewerApp() throws {
+        let directory = try ClipStoreTests.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let installed = directory.appendingPathComponent("Applications/PasteMe.app")
+        try Self.makeApp(at: installed, version: "0.3.0")
+        let dmg = try Self.makeDMG(in: directory, version: "0.2.0")
+        try UpdateInstaller(app: installed).install(dmg: dmg, expecting: AppVersion("0.2.0")!)
+        #expect(Self.version(of: installed) == "0.3.0")
+    }
+
     @Test func verifiedDMGsAreKeptWithoutOverwriting() throws {
         let directory = try ClipStoreTests.makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

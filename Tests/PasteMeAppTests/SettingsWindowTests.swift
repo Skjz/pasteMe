@@ -41,12 +41,13 @@ import PasteMeCore
         model.setUsesLiquidGlass(false)
         #expect(!settings.usesLiquidGlass && glass == [false])
 
+        // 关掉自动检查时通知一次「自动安装不再有效」，之后打不开自动安装。
         model.setChecksForUpdates(false)
         model.setInstallsUpdatesAutomatically(true)
-        #expect(!settings.installsUpdatesAutomatically && autoInstall.isEmpty)
+        #expect(!settings.installsUpdatesAutomatically && autoInstall == [false])
         model.setChecksForUpdates(true)
         model.setInstallsUpdatesAutomatically(true)
-        #expect(settings.installsUpdatesAutomatically && model.installsUpdatesAutomatically && autoInstall == [true])
+        #expect(settings.installsUpdatesAutomatically && model.installsUpdatesAutomatically && autoInstall == [false, true])
     }
 
     @Test func togglesAreSavedAndPassedOnToTheApp() {
@@ -86,11 +87,15 @@ import PasteMeCore
         var checks: [String] = []
         model.onAutoUpdateChange = { checks.append("auto") }
         model.onCheckForUpdates = { checks.append("now") }
+        var autoInstall: [Bool] = []
+        model.onAutoInstallChange = { autoInstall.append($0) }
         model.reload()
         #expect(model.checksForUpdates)
 
         model.setChecksForUpdates(false)
         #expect(!settings.checksForUpdates && !model.checksForUpdates)
+        // 自动安装只在打开了自动检查时有效：关掉自动检查时，正在进行的自动安装也取消（Codex 第三轮审查）。
+        #expect(autoInstall == [false])
         // 重新打开时马上查一次（满一天才会真的去查）。
         model.setChecksForUpdates(true)
         model.checkForUpdates()
