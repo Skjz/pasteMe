@@ -384,30 +384,35 @@ import PasteMeCore
     /// 往前接着读的还是第一天的，列表里不会是两天的条目拼在一起（Codex 第五、六轮审查）。
     @Test(arguments: [false, true])
     func movingBackPastMidnightKeepsTheListToOneDay(byPage: Bool) throws {
-        let store = try ClipStore(path: ":memory:")
-        // 按本地时区取中午：取一个固定的时间戳的话，有的时区里它正好是午夜。
-        let secondNoon = try #require(Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 12)))
-        let firstNoon = try #require(Calendar.current.date(byAdding: .day, value: -1, to: secondNoon))
-        var firstDay: [Int64] = []
-        for index in 0..<300 {
-            firstDay.append(try store.insert(ClipContent(kind: .text, text: "a\(index)"), source: nil, at: firstNoon.addingTimeInterval(Double(index - 300))))
-        }
-        for index in 0..<300 {
-            _ = try store.insert(ClipContent(kind: .text, text: "b\(index)"), source: nil, at: secondNoon.addingTimeInterval(Double(index - 300)))
-        }
-        let clock = TestClock(secondNoon)
-        let model = HistoryModel(store: store, now: { clock.now })
-        model.didShow()
+        let days = try TwoDays(first: 300, second: 300)
+        let model = days.model
         model.cardsPerPage = 5
         model.filters.timeRange = .yesterday
         model.selectLast()
-        #expect(model.items.map(\.id) == Array(firstDay[0..<200].reversed()))
+        #expect(model.items.map(\.id) == Array(days.firstDay[0..<200].reversed()))
         model.moveSelection(by: -199)
-        #expect(model.selectedID == firstDay[199])
-        clock.now = try #require(Calendar.current.date(byAdding: .day, value: 1, to: secondNoon))
+        #expect(model.selectedID == days.firstDay[199])
+        try days.passMidnight()
         if byPage { model.movePage(by: -1) } else { model.moveSelection(by: -1) }
-        #expect(model.items.count == 300 && Set(model.items.map(\.id)) == Set(firstDay))
-        #expect(model.selectedID.map(Set(firstDay).contains) == true)
+        #expect(model.items.map(\.id) == Array(days.firstDay.reversed()))
+        // 往前移一张、一屏（5 张）。
+        #expect(model.selectedID == days.firstDay[byPage ? 204 : 200])
+    }
+
+    /// 同上，往后：读出的是第一天最新的 200 条，选中最后一张，过了午夜再按 → 或 ⌥→：往后接着读的还是第一天的（Codex 第七轮审查）。
+    @Test(arguments: [false, true])
+    func movingOnPastMidnightKeepsTheListToOneDay(byPage: Bool) throws {
+        let days = try TwoDays(first: 300, second: 300)
+        let model = days.model
+        model.cardsPerPage = 5
+        model.filters.timeRange = .yesterday
+        #expect(model.items.map(\.id) == Array(days.firstDay[100...].reversed()))
+        model.moveSelection(by: 199)
+        #expect(model.selectedID == days.firstDay[100])
+        try days.passMidnight()
+        if byPage { model.movePage(by: 1) } else { model.moveSelection(by: 1) }
+        #expect(model.items.map(\.id) == Array(days.firstDay.reversed()))
+        #expect(model.selectedID == days.firstDay[byPage ? 95 : 99])
     }
 
     /// 一屏 5 张、屏幕从第 6 张开始、选中第 8 张，预览里把它改成第 13 张的文字，⌥→：第 13 张被合并掉，选中的还是第 8 张，
@@ -564,9 +569,120 @@ import PasteMeCore
         #expect(model.query.isEmpty && model.items.count < 351)
         model.moveSelection(by: -101)
         #expect(model.items.count == 351)
-        let copied = try store.insert(ClipContent(kind: .text, text: "新复制的"), source: nil, at: Date(timeIntervalSince1970: 1_000))
+        var copied: [Int64] = []
+        for index in 0..<201 {
+            copied.append(try store.insert(ClipContent(kind: .text, text: "新复制的\(index)"), source: nil, at: Date(timeIntervalSince1970: Double(1_000 + index))))
+        }
         model.reload()
-        #expect(model.items.contains { $0.id == copied })
+        // 没置顶的读最新的 200 条。
+        #expect(model.items.filter { $0.pinnedToTopAt == nil }.map(\.id) == Array(copied[1...].reversed()))
+    }
+
+    // MARK: - Codex 第七轮审查（PR #95）
+
+    /// 选中第 1 张（或第 301 张），预览里把它改成最后一张的文字，⌘→：只读末尾一段，选中最后一张时预览先保存、和它合并，
+    /// 留下的那张不在读出的这一段里。读它附近，选中它，不选这一段的第一张（1000 条时是第 801 张）。
+    @Test(arguments: [(201, 0), (1_000, 0), (1_000, 300)])
+    func jumpingToTheEndWhenTheLastCardIsMergedIntoAnEarlierOneSelectsIt(count: Int, start: Int) throws {
+        let store = try ClipStore(path: ":memory:")
+        var ids: [Int64] = []
+        for index in 0..<count {
+            ids.append(try store.insert(ClipContent(kind: .text, text: "c\(index)"), source: nil, at: Date(timeIntervalSince1970: Double(index))))
+        }
+        let model = HistoryModel(store: store)
+        model.didShow()
+        model.moveSelection(by: start)
+        let edited = ids[count - 1 - start], last = ids[0]
+        #expect(model.selectedID == edited)
+        model.onSelectionChange = { [model] in
+            if model.selectedID == last { model.saveEdits(of: edited, text: "c0", rtf: nil, title: nil) }
+        }
+        model.selectLast()
+        #expect(!model.items.contains { $0.id == last })
+        #expect(model.selectedID == edited && model.items.contains { $0.id == edited })
+        // 第 1 张从头读；第 301 张只读它附近一段。
+        #expect((model.items.first?.id == edited) == (start == 0))
+        #expect(model.scrollJump?.id == edited)
+    }
+
+    /// 第一天 500 条、第二天 100 条，第二天筛选「昨天」，读出第一天最新的 200 条。过了午夜按 ⌘→：「昨天」换成了第二天，
+    /// 整个按第二天读，选中第二天的最后一张；不拿第二天的条数和已读的条数比，停在第一天的第 200 张上。
+    @Test func jumpingToTheEndPastMidnightReadsTheNewDay() throws {
+        let days = try TwoDays(first: 500, second: 100)
+        let model = days.model
+        model.filters.timeRange = .yesterday
+        #expect(model.items.map(\.id) == Array(days.firstDay[300...].reversed()))
+        try days.passMidnight()
+        model.selectLast()
+        #expect(model.items.map(\.id) == Array(days.secondDay.reversed()))
+        #expect(model.selectedID == days.secondDay[0])
+
+        // ⌘→ 读了第一天末尾的 200 条（跳过 300 条）以后过了午夜，再按 ⌘→：第二天不到 200 条，从头读，不再跳过 300 条。
+        let again = try TwoDays(first: 500, second: 100)
+        again.model.filters.timeRange = .yesterday
+        again.model.selectLast()
+        try again.passMidnight()
+        again.model.selectLast()
+        #expect(again.model.items.map(\.id) == Array(again.secondDay.reversed()))
+        #expect(again.model.selectedID == again.secondDay[0])
+    }
+
+    /// 同上，⌘→ 读了第一天末尾的 200 条（跳过 300 条），过了午夜又复制了一条、重新读取：整个换成第二天的 100 条，
+    /// 不再跳过 300 条、一条都读不出来。⌘← 也换成新的一天。
+    @Test func rereadingTheEndPastMidnightShowsTheNewDay() throws {
+        let days = try TwoDays(first: 500, second: 100)
+        let model = days.model
+        model.filters.timeRange = .yesterday
+        model.selectLast()
+        #expect(model.items.map(\.id) == Array(days.firstDay[0..<200].reversed()))
+        try days.passMidnight()
+        _ = try days.store.insert(ClipContent(kind: .text, text: "新的一天"), source: nil, at: days.clock.now)
+        model.reload()
+        #expect(model.items.map(\.id) == Array(days.secondDay.reversed()))
+
+        let again = try TwoDays(first: 300, second: 100)
+        again.model.filters.timeRange = .yesterday
+        try again.passMidnight()
+        again.model.selectFirst()
+        #expect(again.model.items.map(\.id) == Array(again.secondDay.reversed()))
+        #expect(again.model.selectedID == again.secondDay.last)
+    }
+}
+
+/// 本地时区里相邻的两天，中午之前各复制了 `first`、`second` 条（从旧到新），时钟停在第二天中午，面板已经呼出。
+@MainActor
+struct TwoDays {
+    let store: ClipStore
+    let firstDay: [Int64]
+    let secondDay: [Int64]
+    let clock: TestClock
+    let model: HistoryModel
+    private let secondNoon: Date
+
+    init(first: Int, second: Int) throws {
+        store = try ClipStore(path: ":memory:")
+        // 按本地时区取中午：取一个固定的时间戳的话，有的时区里它正好是午夜。
+        secondNoon = try #require(Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 12)))
+        let firstNoon = try #require(Calendar.current.date(byAdding: .day, value: -1, to: secondNoon))
+        var firstDay: [Int64] = []
+        for index in 0..<first {
+            firstDay.append(try store.insert(ClipContent(kind: .text, text: "a\(index)"), source: nil, at: firstNoon.addingTimeInterval(Double(index - first))))
+        }
+        var secondDay: [Int64] = []
+        for index in 0..<second {
+            secondDay.append(try store.insert(ClipContent(kind: .text, text: "b\(index)"), source: nil, at: secondNoon.addingTimeInterval(Double(index - second))))
+        }
+        self.firstDay = firstDay
+        self.secondDay = secondDay
+        let clock = TestClock(secondNoon)
+        self.clock = clock
+        model = HistoryModel(store: store, now: { clock.now })
+        model.didShow()
+    }
+
+    /// 面板开着跨过午夜，到了第三天中午：「昨天」变成第二天。不重新读取。
+    func passMidnight() throws {
+        clock.now = try #require(Calendar.current.date(byAdding: .day, value: 1, to: secondNoon))
     }
 }
 

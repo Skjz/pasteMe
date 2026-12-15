@@ -19,6 +19,8 @@ import PasteMeCore
     let toast = Toast(showsWindow: false)
     /// 弹过的提示框的标题。测试不弹真的提示框（`Updater.runAlert`），点的总是第一个按钮。
     var alerts: [String] = []
+    /// 弹过的提示框的正文，和 `alerts` 一一对应。
+    var alertDetails: [String] = []
     /// 为 true 时查最新发布停在 `latestGate`，直到测试放行。
     var holdsLatest = false
     var latestGate: CheckedContinuation<Void, Never>?
@@ -43,6 +45,7 @@ import PasteMeCore
     func recordAlerts(of updater: Updater) {
         updater.runAlert = { [unowned self] alert in
             alerts.append(alert.messageText)
+            alertDetails.append(alert.informativeText)
             return .alertFirstButtonReturn
         }
     }
@@ -270,9 +273,11 @@ import PasteMeCore
         var duringInstall: @Sendable () -> Void = {}
         var installDelay: TimeInterval = 0
         /// 为 true 时换应用停在 `installGate`，直到测试放行，最多等五秒。`installStarted` 说已经开始换了。
+        /// 等了五秒还没放行时 `installGateTimedOut` 为 true：测试没能在换应用的中途做完要做的事。
         var holdsInstall = false
         let installGate = DispatchSemaphore(value: 0)
         let installStarted = Flag(false)
+        let installGateTimedOut = Flag(false)
         let installFinished = Flag(false)
         var lastDMG: URL?
         var installedVersion: AppVersion?
@@ -300,7 +305,9 @@ import PasteMeCore
             install: { _, _ in
                 fake.installs += 1
                 fake.installStarted.value = true
-                if fake.holdsInstall { _ = fake.installGate.wait(timeout: .now() + 5) }
+                if fake.holdsInstall, fake.installGate.wait(timeout: .now() + 5) == .timedOut {
+                    fake.installGateTimedOut.value = true
+                }
                 fake.duringInstall()
                 if fake.installDelay > 0 { Thread.sleep(forTimeInterval: fake.installDelay) }
                 fake.installFinished.value = true
@@ -1111,6 +1118,8 @@ import PasteMeCore
         updater.skip(Self.release("0.2.0"))
         fake.installGate.signal()
         await updater.autoTask?.value
+        // 跳过是在换应用的中途做的，不是等超时以后。
+        try #require(!fake.installGateTimedOut.value)
         #expect(fake.relaunches == 0 && !updater.isAutoInstalling)
 
         reply = Self.release("0.3.0")
@@ -1237,6 +1246,7 @@ import PasteMeCore
         restarted.userIsBack = { _ in true }
         restarted.resumeAfterLaunch()
         #expect(alerts == ["PasteMe 0.2.0 的安装包不对"])
+        #expect(alertDetails.count == 1 && alertDetails.first?.hasPrefix("版本不是 0.2.0，") == true)
         // 上次查到的 0.2.0 还记着：启动时马上再查一次，查到的是被拒绝的版本，不进菜单。
         await restarted.checking?.value
         restarted.tick()

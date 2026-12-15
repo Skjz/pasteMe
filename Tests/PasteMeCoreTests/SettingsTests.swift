@@ -54,9 +54,10 @@ import Testing
         let settings = Settings(defaults: defaults)
         for minor in 0..<12 { settings.refuseAutoInstall(of: "0.\(minor).0") }
         settings.refuseAutoInstall(of: "0.5.0")
-        let refused = settings.refusedAutoInstallVersions
-        #expect(refused.count == Settings.refusedVersionsKept && Set(refused).count == refused.count)
-        #expect(refused.last == "0.5.0" && !refused.contains("0.1.0") && refused.contains("0.11.0"))
+        // 记最近 10 个：0.0.0、0.1.0 被挤掉，0.5.0 又被拒绝一次，挪到最后。
+        #expect(settings.refusedAutoInstallVersions == [
+            "0.2.0", "0.3.0", "0.4.0", "0.6.0", "0.7.0", "0.8.0", "0.9.0", "0.10.0", "0.11.0", "0.5.0",
+        ])
     }
 
     @Test func cursorStyleIsBreatheByDefault() {
