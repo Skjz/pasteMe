@@ -52,9 +52,9 @@ import PasteMeCore
         #expect(PanelKeymap.action(for: optionLeft, in: context) == .run(.previewFile(by: -1)))
         #expect(PanelKeymap.action(for: optionRight, in: context) == .run(.previewFile(by: 1)))
 
-        // 只有一个文件、或者没开预览时，⌥← ⌥→ 和 ← → 一样换卡片。
+        // 只有一个文件、或者没开预览时，⌥← ⌥→ 翻一屏（#90）。
         context.previewHasSeveralFiles = false
-        #expect(PanelKeymap.action(for: optionLeft, in: context) == .run(.moveSelection(by: -1)))
+        #expect(PanelKeymap.action(for: optionLeft, in: context) == .run(.movePage(by: -1)))
 
         // 搜索框里有文字时按词移动插入点。
         var searching = PanelContext(focus: .search, queryIsEmpty: false, canUndoDelete: false)

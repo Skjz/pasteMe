@@ -54,9 +54,24 @@ import Testing
         #expect(try texts() == ["8 天前复制、今天又复制了一次", "8 天前复制、昨天粘贴过"])
     }
 
-    @Test func presetsStartAtAWeekAndNeverMeansNoCutoff() {
-        #expect(HistoryRetention.allCases.compactMap(\.days) == [7, 30, 90, 365])
+    @Test func presetsAreSortedByLengthAndNeverMeansNoCutoff() {
+        #expect(HistoryRetention.allCases.compactMap(\.days) == [1, 7, 30, 90, 365])
+        #expect(HistoryRetention.allCases.first == .never)
         #expect(HistoryRetention.never.cutoff(now: now) == nil)
         #expect(HistoryRetention.month.cutoff(now: now) == now.addingTimeInterval(-30 * Self.day))
+        #expect(HistoryRetention.day.cutoff(now: now) == now.addingTimeInterval(-24 * 60 * 60))
+    }
+
+    /// 「1 天」（#84）：超过 24 小时没用过的普通条目删掉，Pinboard 里的和置顶的保留。
+    @Test func aDayKeepsPinboardAndPinnedToTopEntries() throws {
+        try insert("一小时前", daysAgo: 1.0 / 24)
+        try insert("两天前", daysAgo: 2)
+        let inPinboard = try insert("两天前、固定了", daysAgo: 2)
+        try store.pin(inPinboard, to: try store.createPinboard(name: "工作", color: .blue).id)
+        let pinnedToTop = try insert("两天前、置顶了", daysAgo: 2)
+        try store.setPinnedToTop(true, id: pinnedToTop, at: now.addingTimeInterval(-2 * Self.day))
+
+        #expect(try store.deleteUnpinned(before: try #require(HistoryRetention.day.cutoff(now: now))) == 1)
+        #expect(Set(try texts()) == ["一小时前", "两天前、固定了", "两天前、置顶了"])
     }
 }

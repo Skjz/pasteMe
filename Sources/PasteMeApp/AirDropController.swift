@@ -32,6 +32,10 @@ final class AirDropController {
     private static let existingLocalFileProbe: URL = Bundle.main.executableURL
         ?? URL(fileURLWithPath: CommandLine.arguments[0])
 
+    /// 还有没结束的隔空投送（系统还没回报完成、失败或取消）。自动安装更新（#86）这时不重启：
+    /// 重启会清掉临时文件，还没被接收的投送就失败了。
+    var isSending: Bool { !sessions.isEmpty }
+
     /// 写出需要的临时文件并弹出系统的隔空投送窗口。返回是否成功拉起窗口。
     @discardableResult
     func send(_ plan: AirDropPlan) -> Bool {

@@ -25,22 +25,25 @@ public struct AppVersion: Comparable, CustomStringConvertible, Sendable {
 }
 
 /// GitHub 上最新的一次发布：版本、发布说明、DMG 和它的签名（`scripts/update-signing.swift` 生成的 `.dmg.sig`）。
-/// 缺了 DMG 或签名的发布（0.1.0 发布时还没有签名）照样告诉用户，只是不能自动安装，要去发布页下载。
+/// 缺了 DMG 或签名的发布不能安装：自动检查不提示，手动检查只警告，不给发布页（ADR 0010）。
 public struct UpdateRelease: Equatable, Sendable {
     public let version: AppVersion
     /// 发布说明的 Markdown。
     public let notes: String
-    /// 发布页，自动安装不了时让用户去这里下载。
+    /// 发布页。「已更新到」的提示点开它看发布说明；更新流程不让用户去这里下载。
     public let page: URL
     public let dmg: URL?
     public let signature: URL?
+    /// 「这一版的变化」（`WhatsNew.json`，#88）。旧的发布没有。没有签名，只当纯文本显示。
+    public let whatsNew: URL?
 
-    public init(version: AppVersion, notes: String, page: URL, dmg: URL?, signature: URL?) {
+    public init(version: AppVersion, notes: String, page: URL, dmg: URL?, signature: URL?, whatsNew: URL? = nil) {
         self.version = version
         self.notes = notes
         self.page = page
         self.dmg = dmg
         self.signature = signature
+        self.whatsNew = whatsNew
     }
 
     /// DMG 和签名都有，能下载下来验证、自动安装。没有签名的发布不能装，也不给下载页面（`Updater.warnUnsigned`）。
@@ -76,7 +79,7 @@ public struct UpdateRelease: Equatable, Sendable {
         func asset(_ name: String) -> URL? { release.assets.first { $0.name == name }?.browser_download_url }
         return UpdateRelease(
             version: version, notes: release.body ?? "", page: release.html_url,
-            dmg: asset(dmgName), signature: asset(dmgName + ".sig")
+            dmg: asset(dmgName), signature: asset(dmgName + ".sig"), whatsNew: asset(WhatsNew.fileName)
         )
     }
 }
@@ -164,6 +167,18 @@ public struct UpdateClient: Sendable {
         return UpdateRelease.parse(latestRelease: data)
     }
 
+    /// 发布页上的「这一版的变化」（#88）。没有这个附件、读不出来、写的不是这个版本时为 nil，界面改用发布说明里的标题。
+    /// 附件没有签名，最多读 `WhatsNew.maximumSize` 字节。
+    public func whatsNew(for release: UpdateRelease) async throws -> WhatsNew? {
+        guard let url = release.whatsNew else { return nil }
+        // 更新窗口等它取回来才打开，不能等满 30 秒。
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        let data = try await fetch(request, limit: WhatsNew.maximumSize, tooLarge: UpdateError.unexpectedApp("WhatsNew.json 太大"))
+        guard let parsed = WhatsNew.parse(data), parsed.version == release.version else { return nil }
+        return parsed
+    }
+
     /// 下载 DMG 和签名，验证通过后把 DMG 写进 `directory`，返回它的位置。
     /// DMG 每读到 64 KB 调用一次 `progress`（已经读到的字节数、响应头里的总大小，没有时为 nil），读完再调用一次。
     /// 外面的 Task 取消时停下，抛出 `CancellationError`。
@@ -172,14 +187,25 @@ public struct UpdateClient: Sendable {
         into directory: URL,
         progress: @escaping @Sendable (_ received: Int64, _ total: Int64?) -> Void = { _, _ in }
     ) async throws -> URL {
+        try await downloadVerified(release, into: directory, progress: progress).file
+    }
+
+    /// 和 `download` 一样，另外给出验过签名的那份数据的 SHA-256（#86）：自动安装要等空闲才装，安装前按它核对文件没被换过。
+    /// 摘要从内存里验过签的数据算，不从写到磁盘的文件算，写盘和算摘要之间没有空档。
+    public func downloadVerified(
+        _ release: UpdateRelease,
+        into directory: URL,
+        progress: @escaping @Sendable (_ received: Int64, _ total: Int64?) -> Void = { _, _ in }
+    ) async throws -> VerifiedDownload {
         guard let dmgURL = release.dmg, let signatureURL = release.signature else { throw UpdateError.badSignature }
         async let dmg = fetchReportingProgress(dmgURL, progress: progress)
-        async let signature = fetch(signatureURL, limit: Self.maximumSignatureSize)
+        async let signature = fetch(signatureURL, limit: Self.maximumSignatureSize, tooLarge: UpdateError.badSignature)
         let (dmgData, signatureData) = try await (dmg, signature)
         guard UpdateSignature.isValid(signatureData, for: dmgData, publicKey: publicKey) else { throw UpdateError.badSignature }
+        let digest = Data(SHA256.hash(data: dmgData))
         let file = directory.appendingPathComponent("PasteMe-\(release.version).dmg")
         try dmgData.write(to: file)
-        return file
+        return VerifiedDownload(file: file, sha256: digest)
     }
 
     /// 安装包大小的上限，超过的不是 PasteMe（现在的 DMG 约 4 MB）。
@@ -209,17 +235,37 @@ public struct UpdateClient: Sendable {
         return data
     }
 
-    /// 读完整个回复，超过 `limit` 字节就停下、当作签名不对。
-    private func fetch(_ url: URL, limit: Int) async throws -> Data {
-        let (bytes, response) = try await session.bytes(from: url)
+    /// 读完整个回复，超过 `limit` 字节就停下、抛出 `tooLarge`。
+    private func fetch(_ url: URL, limit: Int, tooLarge: Error) async throws -> Data {
+        try await fetch(URLRequest(url: url), limit: limit, tooLarge: tooLarge)
+    }
+
+    private func fetch(_ request: URLRequest, limit: Int, tooLarge: Error) async throws -> Data {
+        let (bytes, response) = try await session.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw UpdateError.badResponse(status) }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < limit else { throw UpdateError.badSignature }
+            guard data.count < limit else { throw tooLarge }
             data.append(byte)
         }
         return data
+    }
+}
+
+/// 验过签名、写到磁盘上的安装包，和验签时那份数据的 SHA-256。
+public struct VerifiedDownload: Sendable, Equatable {
+    public let file: URL
+    public let sha256: Data
+
+    public init(file: URL, sha256: Data) {
+        self.file = file
+        self.sha256 = sha256
+    }
+
+    /// 磁盘上的文件现在还是验签时的那份。
+    public func isUnchanged() throws -> Bool {
+        Data(SHA256.hash(data: try Data(contentsOf: file))) == sha256
     }
 }
 
@@ -251,7 +297,7 @@ public struct UpdateInstaller: Sendable {
         self.app = app
     }
 
-    /// 这里不能自动安装的原因，能安装时为 nil。界面这时改为打开发布页。
+    /// 这里不能换应用的原因，能换时为 nil。界面这时改为下载安装包，验签、检查后交给用户。
     public var unavailableReason: String? {
         let path = app.path
         if path.contains("/AppTranslocation/") || path.hasPrefix("/Volumes/") {
@@ -261,6 +307,20 @@ public struct UpdateInstaller: Sendable {
             return "没有权限替换 \(app.deletingLastPathComponent().path) 里的 PasteMe"
         }
         return nil
+    }
+
+    /// 磁盘上这个应用现在的版本（读它的 Info.plist）。用户可能在等自动安装的时候自己装了更新的版本（#86）。
+    public var installedVersion: AppVersion? {
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        return (info?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init)
+    }
+
+    /// 应用在「应用程序」文件夹里：`/Applications` 或用户自己的 `~/Applications`，符号链接解开后比较。
+    /// 自动安装（#86）只替换这里的副本，从「下载」文件夹打开的照旧提示。
+    public static func isInApplicationsFolder(_ app: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        let folder = app.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL.path
+        let candidates = [URL(fileURLWithPath: "/Applications"), home.appendingPathComponent("Applications")]
+        return candidates.contains { $0.resolvingSymlinksInPath().standardizedFileURL.path == folder }
     }
 
     /// 不换应用，只看 DMG 里的 PasteMe.app 对不对（和 `install` 同一套检查），给「下载安装包」用：
@@ -277,7 +337,7 @@ public struct UpdateInstaller: Sendable {
         try check(source, version: version, bundleID: bundleID)
     }
 
-    /// 从 DMG 里取出应用、检查，再换掉 `app`。
+    /// 从 DMG 里取出应用、检查，再换掉 `app`。磁盘上的 `app` 已经是这一版或更新的时不换，也不报错。
     public func install(dmg: URL, expecting version: AppVersion, bundleID: String = AppVariant.releaseBundleID) throws {
         let staging = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: app, create: true)
         defer { try? FileManager.default.removeItem(at: staging) }
@@ -291,6 +351,8 @@ public struct UpdateInstaller: Sendable {
             try Self.run("/usr/bin/ditto", [source.path, staged.path])
         }
         try Self.check(staged, version: version, bundleID: bundleID)
+        // 换之前最后看一次：用户可能在下载、拷贝的这段时间里自己装了同一版或更新的，不能把它换回旧版本。
+        if let onDisk = installedVersion, onDisk >= version { return }
         _ = try FileManager.default.replaceItemAt(app, withItemAt: staged)
     }
 

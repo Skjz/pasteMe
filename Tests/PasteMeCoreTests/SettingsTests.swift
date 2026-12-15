@@ -27,6 +27,39 @@ import Testing
         #expect(Settings(defaults: defaults).showDuringScreenSharing == false)
     }
 
+    /// #91：默认用 Liquid Glass；#86：默认不自动安装。
+    @Test func glassIsOnAndAutoInstallOffByDefaultAndBothPersist() {
+        #expect(Settings(defaults: defaults).usesLiquidGlass == true)
+        #expect(Settings(defaults: defaults).installsUpdatesAutomatically == false)
+        #expect(Settings(defaults: defaults).refusedAutoInstallVersions.isEmpty)
+        #expect(Settings(defaults: defaults).updatedFromVersion == nil)
+        #expect(Settings(defaults: defaults).refusalWarningVersion == nil)
+        #expect(Settings(defaults: defaults).refusalWarningReason == nil)
+        Settings(defaults: defaults).refusalWarningVersion = "0.4.1"
+        Settings(defaults: defaults).refusalWarningReason = "版本不对"
+        #expect(Settings(defaults: defaults).refusalWarningVersion == "0.4.1")
+        #expect(Settings(defaults: defaults).refusalWarningReason == "版本不对")
+        Settings(defaults: defaults).usesLiquidGlass = false
+        Settings(defaults: defaults).installsUpdatesAutomatically = true
+        Settings(defaults: defaults).refuseAutoInstall(of: "0.4.0")
+        Settings(defaults: defaults).updatedFromVersion = "0.3.1"
+        #expect(Settings(defaults: defaults).usesLiquidGlass == false)
+        #expect(Settings(defaults: defaults).installsUpdatesAutomatically == true)
+        #expect(Settings(defaults: defaults).refusedAutoInstallVersions == ["0.4.0"])
+        #expect(Settings(defaults: defaults).updatedFromVersion == "0.3.1")
+    }
+
+    /// 被拒绝的版本只留最近的几个；又被拒绝一次的挪到最后，不重复记。
+    @Test func refusedVersionsKeepTheLatestFew() {
+        let settings = Settings(defaults: defaults)
+        for minor in 0..<12 { settings.refuseAutoInstall(of: "0.\(minor).0") }
+        settings.refuseAutoInstall(of: "0.5.0")
+        // 记最近 10 个：0.0.0、0.1.0 被挤掉，0.5.0 又被拒绝一次，挪到最后。
+        #expect(settings.refusedAutoInstallVersions == [
+            "0.2.0", "0.3.0", "0.4.0", "0.6.0", "0.7.0", "0.8.0", "0.9.0", "0.10.0", "0.11.0", "0.5.0",
+        ])
+    }
+
     @Test func cursorStyleIsBreatheByDefault() {
         #expect(Settings(defaults: defaults).cursorStyle == .breathe)
     }

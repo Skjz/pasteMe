@@ -264,14 +264,27 @@ public final class ClipStore {
         } else {
             sql += ", NULL FROM clips"
         }
-        if let filter = query.filter {
-            sql += " WHERE " + filter.clause
-            values += filter.values
-        }
         // SQLite 里 NULL 最小，DESC 时排在最后，所以没置顶的条目在置顶的后面。
-        sql += " ORDER BY " + (query.pinboardID == nil ? "pinned_top_at DESC, " : "pin.sort_order, ")
-            + "created_at DESC, clips.id DESC LIMIT ?"
+        let order = " ORDER BY " + (query.pinboardID == nil ? "pinned_top_at DESC, " : "pin.sort_order, ")
+            + "created_at DESC, clips.id DESC"
+        if query.offset > 0, query.pinboardID == nil {
+            // 跳过前面的行时先只取这一段的 id（#90）：排序时同一时间的几行要先放进临时的排序区，
+            // 直接 OFFSET 的话跳过的几千行连缩略图也要读一遍（5000 条的历史里要 20 ms，只取 id 不到 2 ms）。
+            sql += " WHERE clips.id IN (SELECT clips.id FROM clips"
+            if let filter = query.filter {
+                sql += " WHERE " + filter.clause
+                values += filter.values
+            }
+            sql += order + " LIMIT ? OFFSET ?)" + order
+        } else {
+            if let filter = query.filter {
+                sql += " WHERE " + filter.clause
+                values += filter.values
+            }
+            sql += order + " LIMIT ? OFFSET ?"
+        }
         values.append(.int(Int64(query.limit)))
+        values.append(.int(Int64(query.offset)))
 
         let statement = try db.prepare(sql, values)
         var items: [ClipItem] = []
@@ -305,12 +318,8 @@ public final class ClipStore {
         try items(matching: ClipQuery(ids: [id], limit: 1)).first
     }
 
-    /// 条目在历史里排第几（从 0 开始）：按 `items(matching:)` 的顺序排在它前面的有多少条。不存在时为 nil。
-    public func historyPosition(of id: Int64) throws -> Int? {
-        try position(of: id, matching: ClipQuery())
-    }
-
-    /// 条目在 `query` 的结果里排第几（从 0 开始），不看 `limit`。不在结果里时为 nil。只用于不按 Pinboard 的查询。
+    /// 条目在 `query` 的结果里排第几（从 0 开始）：按 `items(matching:)` 的顺序排在它前面的有多少条，不看 `limit`。
+    /// 不在结果里时为 nil。只用于不按 Pinboard 的查询。
     public func position(of id: Int64, matching query: ClipQuery) throws -> Int? {
         precondition(query.pinboardID == nil, "Pinboard 里按固定的位置排，不按置顶和时间")
         var condition = ""

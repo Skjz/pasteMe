@@ -13,6 +13,7 @@
 #
 # 环境变量：
 #   PASTEME_BENCH_HISTORY=<history.sqlite>  用这份历史的副本代替自动生成的测试历史（用 sqlite3 .backup 拷贝，原文件不动）
+#   PASTEME_BENCH_SEED=<条数>                没有 PASTEME_BENCH_HISTORY 时自动填入多少条测试历史（默认 30）
 #   PASTEME_BENCH_RELEASE=1                 用 release 优化编译（仍然带着基准代码），和用户实际运行的版本一样快
 set -euo pipefail
 

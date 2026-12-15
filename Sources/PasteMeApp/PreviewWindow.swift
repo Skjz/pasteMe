@@ -46,7 +46,7 @@ final class PreviewState {
     }
 
     var isNewText: Bool { item == nil }
-    /// 文本和新建的文本可以改正文；链接只在编辑时可以改，平时显示网页（#52）。
+    /// 文本和新建的文本可以改正文；链接只在编辑时可以改，平时显示网页（#52）。能改正文时显示的就是正文编辑器。
     var bodyIsEditable: Bool {
         guard let item else { return true }
         return item.kind == .text || (item.kind == .link && !showsWebPage)
@@ -95,6 +95,79 @@ final class PreviewState {
         bodyEdited = false
         originalTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+
+    /// 把改过的正文和标题交给 `model` 保存，返回保存前预览的是哪一条（⌘N 新建时为 nil）。
+    /// 保存时面板可能改选别的卡片（改过的这条不再符合搜索），预览跟着换（`PreviewController.follow`），所以先记下再保存。
+    @discardableResult
+    func save(to model: HistoryModel) -> Int64? {
+        let shownID = item?.id
+        let body = editedBody
+        let titleEdited = self.titleEdited
+        let title = self.title
+        markSaved()
+        if isNewText {
+            if let body {
+                model.addText(body.text, rtf: body.rtf, title: title)
+            }
+        } else if let shownID, body != nil || titleEdited {
+            // 标题没改时不交标题：正文和另一条相同时合并，这条没有标题就用那条的（`ClipStore.updateText`），
+            // 再写一次空标题会把它去掉。
+            model.saveEdits(of: shownID, text: body?.text, rtf: body?.rtf, title: titleEdited ? title : nil)
+        }
+        return shownID
+    }
+
+    /// 右键「预览」「编辑…」要打开 `item`。预览开着时（`savingFirst`）先保存这里的修改：保存可能改了要打开的这条的标题
+    /// （⌘N 写下的文字和它相同时），也可能和它合并、把它删掉了。所以从数据库重新读它，被删掉了就打开保存前预览的那条
+    /// （`HistoryModel.clipToOpen`）。读不出来时为 nil，不打开。
+    func clipToOpen(_ item: ClipItem, savingFirst: Bool, in model: HistoryModel) -> ClipItem? {
+        let shownID = savingFirst ? save(to: model) : nil
+        return model.clipToOpen(item, after: shownID)
+    }
+
+    /// 面板的选中项变了以后预览怎么办（`follow(_:in:)`）。
+    enum Follow {
+        /// 还显示现在这一条。
+        case stay
+        case show(ClipItem, ClipContent)
+        case close
+    }
+
+    /// 预览开着时选中的卡片换成了 `item`，列表空了时为 nil。先保存这里的修改，再看预览换成哪一条。正在新建文本时不换。
+    func follow(_ item: ClipItem?, in model: HistoryModel) -> Follow {
+        guard let shown = self.item else { return .stay }
+        // 列表空了，预览的这条也不在了（删掉了最后一张）：关掉预览，不然预览里还是删掉的那条，接着输入的字存不下来。
+        // 只是搜索没有结果（例如打错了字）、或者列表读失败时不关，有结果了接着跟。
+        guard let item else { return model.isDeleted(shown.id) ? .close : .stay }
+        guard item.id != shown.id, let next = clipToFollow(item, in: model) else { return .stay }
+        // 内容读不出来：不显示空白的正文编辑器，关掉预览。
+        guard let content = model.content(of: next.id) else { return .close }
+        return .show(next, content)
+    }
+
+    /// 预览开着时选中的卡片换成了 `item`：先保存这里的修改，再从列表里重新取它。保存时可能和它合并、把它删掉了，这时为 nil：
+    /// 面板已经改选了留下的那条（`HistoryModel.saveEdits`），预览接着显示那条，不换到被删掉的这条。
+    private func clipToFollow(_ item: ClipItem, in model: HistoryModel) -> ClipItem? {
+        let titleEdited = self.titleEdited
+        let shownID = save(to: model)
+        if let next = model.items.first(where: { $0.id == item.id }) { return next }
+        // 保存时面板改选了别的卡片的话，预览已经换过去了，不用再读。
+        if self.item?.id == shownID { showSaved(keepingTitle: titleEdited, in: model) }
+        return nil
+    }
+
+    /// 保存后预览还停在这一条：窄栏里的标题和字数换成保存后的（合并时可能用了另一条的标题）。
+    /// 编辑器里已经是保存的文字，不重新载入（`revision` 不变），光标和撤销都留着。
+    /// 刚改过标题时（`keepingTitle`）标题框里就是刚交出去保存的，不动它。
+    private func showSaved(keepingTitle: Bool, in model: HistoryModel) {
+        guard let shown = item, let saved = model.clipToOpen(shown, after: nil),
+              let savedContent = model.content(of: saved.id) else { return }
+        item = saved
+        content = savedContent
+        guard !keepingTitle else { return }
+        title = saved.title ?? ""
+        originalTitle = title
+    }
 }
 
 /// 面板上方的预览窗口：看完整内容，改文字和标题，⌘N 写新的文本（#10）。
@@ -132,13 +205,19 @@ final class PreviewController: NSObject, NSWindowDelegate {
 
     /// 按 `request` 打开预览，放在 `panelFrame`（面板的位置）上方。
     func open(_ request: PreviewRequest, above panelFrame: NSRect) {
-        if isVisible { saveEdits() }
+        // 内容读不出来时不打开：文本的正文编辑器会是空的，接着输入、保存的话会盖掉原来的正文。
+        let saving = isVisible
         switch request {
         case .show(let item):
-            state.load(item, content: model.content(of: item.id))
+            guard let item = state.clipToOpen(item, savingFirst: saving, in: model),
+                  let content = model.content(of: item.id) else { return }
+            state.load(item, content: content)
         case .edit(let item):
-            state.load(item, content: model.content(of: item.id), editing: true)
+            guard let item = state.clipToOpen(item, savingFirst: saving, in: model),
+                  let content = model.content(of: item.id) else { return }
+            state.load(item, content: content, editing: true)
         case .newText:
+            if saving { state.save(to: model) }
             state.load(nil, content: nil)
         }
         showWebPage(after: 0)
@@ -169,13 +248,26 @@ final class PreviewController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// 选中的卡片变了：保存当前的修改，换成新的条目。正在新建文本时不换。
+    /// 选中的卡片变了：保存当前的修改，换成新的条目（`PreviewState.follow`）。
     func follow(_ item: ClipItem?) {
-        guard isVisible, !state.isNewText, let item, item.id != state.item?.id else { return }
-        saveEdits()
-        state.load(item, content: model.content(of: item.id))
-        showWebPage(after: WebPreviewLoader.followDelay)
-        if let panelFrame { place(above: panelFrame) }
+        guard isVisible else { return }
+        switch state.follow(item, in: model) {
+        case .stay:
+            break
+        case .close:
+            close()
+        case .show(let item, let content):
+            state.load(item, content: content)
+            showWebPage(after: WebPreviewLoader.followDelay)
+            if let panelFrame { place(above: panelFrame) }
+        }
+    }
+
+    /// `id` 这一条删掉了。预览的正是它、它又不是选中的那张（右键预览、再右键删除）时，换成选中的卡片，
+    /// 不然预览里还是删掉的那条，接着输入的字存不下来。
+    func clipDeleted(_ id: Int64) {
+        guard state.item?.id == id else { return }
+        follow(model.selectedItem)
     }
 
     /// 几个文件的条目：换成预览第 `index` 个，窗口按这个文件重新定大小。
@@ -202,25 +294,13 @@ final class PreviewController: NSObject, NSWindowDelegate {
     /// 关闭预览，保存修改。
     func close() {
         guard isVisible else { return }
-        saveEdits()
+        state.save(to: model)
+        // 保存后列表可能空了，`follow` 已经关掉了预览。
+        guard isVisible else { return }
         window.orderOut(nil)
         web.stop(clearingData: true)
         state.load(nil, content: nil)
         onClose()
-    }
-
-    private func saveEdits() {
-        let body = state.editedBody
-        let titleEdited = state.titleEdited
-        let title = state.title
-        state.markSaved()
-        if state.isNewText {
-            if let body {
-                model.addText(body.text, rtf: body.rtf, title: title)
-            }
-        } else if let item = state.item, body != nil || titleEdited {
-            model.saveEdits(of: item.id, text: body?.text, rtf: body?.rtf, title: title)
-        }
     }
 
     /// 处理预览窗口是 key 时的按键，返回 true 表示已处理。esc 关闭预览（输入法组字时除外）。
@@ -534,15 +614,21 @@ private struct PreviewView: View {
 
     @ViewBuilder
     private var content: some View {
+        // 文本和编辑中的链接用同一个分支里的编辑器：链接改成普通文字、保存后还停在这一条时，编辑器不重建，撤销记录和光标还在。
+        if state.bodyIsEditable {
+            PreviewTextEditor(state: state)
+        } else {
+            readOnlyContent
+        }
+    }
+
+    @ViewBuilder
+    private var readOnlyContent: some View {
         switch state.item?.kind {
         case nil, .text:
-            PreviewTextEditor(state: state)
+            EmptyView()
         case .link:
-            if state.showsWebPage {
-                WebPreviewPane(loader: web, address: state.content?.text ?? "")
-            } else {
-                PreviewTextEditor(state: state)
-            }
+            WebPreviewPane(loader: web, address: state.content?.text ?? "")
         case .image:
             if let data = state.content?.image, let image = NSImage(data: data) {
                 ZoomableImage(image: image, state: state)

@@ -92,6 +92,26 @@ import Testing
         }
     }
 
+    /// 「这一版的变化」（#88）没签名：大小有上限，写的不是这个版本的不用。
+    @Test func whatsNewIsCappedAndMustMatchTheVersion() async throws {
+        let id = UUID().uuidString
+        func release(_ version: String, _ name: String) -> UpdateRelease {
+            UpdateRelease(
+                version: AppVersion(version)!, notes: "", page: URL(string: "https://updates.test/page")!,
+                dmg: nil, signature: nil, whatsNew: URL(string: "https://updates.test/\(id)-\(name).json")!
+            )
+        }
+        let good = Data(#"{"version": "0.4.0", "items": [{"title": "新功能", "detail": "怎么用"}]}"#.utf8)
+        StubURLProtocol.set(.data(good, contentType: "application/json"), for: "https://updates.test/\(id)-good.json")
+        StubURLProtocol.set(.data(Data(repeating: 32, count: WhatsNew.maximumSize + 10), contentType: "application/json"),
+                            for: "https://updates.test/\(id)-huge.json")
+        let client = UpdateClient(configuration: StubURLProtocol.configuration())
+
+        #expect(try await client.whatsNew(for: release("0.4.0", "good"))?.items.map(\.title) == ["新功能"])
+        #expect(try await client.whatsNew(for: release("0.4.1", "good")) == nil)
+        await #expect(throws: UpdateError.self) { try await client.whatsNew(for: release("0.4.0", "huge")) }
+    }
+
     @Test func downloadKeepsOnlySignedDMGs() async throws {
         let directory = try ClipStoreTests.makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -108,6 +128,13 @@ import Testing
 
         let file = try await client.download(release, into: directory)
         #expect(FileManager.default.contents(atPath: file.path) == dmg)
+
+        // 自动安装用的摘要从验过签的数据算；文件被改过以后核对不过（#86）。
+        let verified = try await client.downloadVerified(release, into: directory)
+        #expect(verified.sha256 == Data(SHA256.hash(data: dmg)))
+        #expect(try verified.isUnchanged())
+        try Data("changed".utf8).write(to: verified.file)
+        #expect(try !verified.isUnchanged())
 
         // 换了内容的 DMG，签名还是原来那个。
         try FileManager.default.removeItem(at: file)
@@ -198,6 +225,17 @@ import Testing
         // 挂载的 DMG 已经推出。
         let mounted = try UpdateInstaller.run("/usr/bin/hdiutil", ["info"])
         #expect(!mounted.contains(directory.path))
+    }
+
+    /// 磁盘上的应用已经比要装的新（用户在下载、拷贝时自己装了）：不换回旧版本，也不报错（Codex 第三轮审查）。
+    @Test func installerDoesNotReplaceANewerApp() throws {
+        let directory = try ClipStoreTests.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let installed = directory.appendingPathComponent("Applications/PasteMe.app")
+        try Self.makeApp(at: installed, version: "0.3.0")
+        let dmg = try Self.makeDMG(in: directory, version: "0.2.0")
+        try UpdateInstaller(app: installed).install(dmg: dmg, expecting: AppVersion("0.2.0")!)
+        #expect(Self.version(of: installed) == "0.3.0")
     }
 
     @Test func verifiedDMGsAreKeptWithoutOverwriting() throws {

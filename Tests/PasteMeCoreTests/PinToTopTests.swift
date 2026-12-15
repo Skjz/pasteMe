@@ -93,9 +93,9 @@ import Testing
         let c = try insert("c", at: 3)
         try store.setPinnedToTop(true, id: a)
 
-        #expect(try store.historyPosition(of: a) == 0)
-        #expect(try store.historyPosition(of: c) == 1)
-        #expect(try store.historyPosition(of: b) == 2)
+        #expect(try store.position(of: a, matching: ClipQuery()) == 0)
+        #expect(try store.position(of: c, matching: ClipQuery()) == 1)
+        #expect(try store.position(of: b, matching: ClipQuery()) == 2)
     }
 
     /// 名次和列表用同一套规则：置顶时间是多少（哪怕早于 1970 年）都排在没置顶的前面。
@@ -105,8 +105,8 @@ import Testing
         try store.setPinnedToTop(true, id: a, at: Date(timeIntervalSince1970: -2))
 
         #expect(try previews() == ["a", "b"])
-        #expect(try store.historyPosition(of: a) == 0)
-        #expect(try store.historyPosition(of: b) == 1)
+        #expect(try store.position(of: a, matching: ClipQuery()) == 0)
+        #expect(try store.position(of: b, matching: ClipQuery()) == 1)
     }
 
     /// 在搜索结果里排第几：只数命中的条目，不看读取条数；没命中时为 nil。

@@ -11,6 +11,7 @@ import QuartzCore
 /// 再加上 `PASTEME_BENCH_DELETE=1` 时改为呼出面板后反复删除选中的卡片、再撤销，测颗粒动画和补位动画；
 /// `PASTEME_BENCH_MOVE=1` 时改为呼出面板后像按住方向键一样连续向右、再向左移动光标，测选中项变化时的重画；
 /// `PASTEME_BENCH_SEARCH=1` 时改为呼出面板后在搜索框里逐字打字、用输入法组字、再逐字删掉，测每次按键的耗时。
+/// `PASTEME_BENCH_SEED=<条数>` 改变历史为空时填入多少条测试条目（默认 30）。
 /// - 主线程：display link 回调之间的间隔，以及 `show()` / `hide()` 本身的耗时。
 /// - 实际上屏：面板里一个 2×2 的 Metal 图层每帧提交一次，`presentedTime` 之间的空档就是用户看到的掉帧。
 @MainActor
@@ -38,6 +39,10 @@ enum PanelBenchmark {
 
     private static var measuresSearch: Bool {
         ProcessInfo.processInfo.environment["PASTEME_BENCH_SEARCH"] == "1"
+    }
+
+    private static var seedCount: Int {
+        ProcessInfo.processInfo.environment["PASTEME_BENCH_SEED"].flatMap(Int.init) ?? 30
     }
 
     /// 打字的间隔。连续打字时一个字大约 80 ms。按键按固定的节奏发出，不等上一次按键处理完：
@@ -324,11 +329,12 @@ enum PanelBenchmark {
             ("com.apple.Photos", "照片"),
         ].filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.0) != nil }
         guard !apps.isEmpty else { return }
-        let start = Date().addingTimeInterval(-3600)
-        for index in 0..<30 {
+        let count = seedCount
+        let start = Date().addingTimeInterval(-60 * Double(count))
+        for index in 0..<count {
             let app = apps[index % apps.count]
             let content: ClipContent
-            if index % 7 == 3, let image = gradientPNG(hue: Double(index) / 30) {
+            if index % 7 == 3, let image = gradientPNG(hue: Double(index) / Double(count)) {
                 content = ClipContent(kind: .image, image: image)
             } else if index % 5 == 1 || index == 28 {
                 content = ClipContent(kind: .link, text: "https://example.com/pasteme/bench/\(index)")

@@ -187,13 +187,49 @@ import Testing
         #expect(action(escape, searching) == .run(.closePreview))
     }
 
-    @Test func commandArrowsSwitchTabsLikeArrowsSelectCards() {
+    /// #90：⌘[ ⌘] 切换标签，搜索框里有文字时也能用（没有编辑文字的含义）。
+    @Test func commandBracketsSwitchTabsEvenWhileSearching() {
+        let commandLeftBracket = PanelKey(keyCode: kVK_ANSI_LeftBracket, command: true, characters: "[")
+        let commandRightBracket = PanelKey(keyCode: kVK_ANSI_RightBracket, command: true, characters: "]")
+        #expect(action(commandLeftBracket, Self.onCards) == .run(.switchTab(by: -1)))
+        #expect(action(commandRightBracket, Self.searchEmpty) == .run(.switchTab(by: 1)))
+        #expect(action(commandRightBracket, Self.searching) == .run(.switchTab(by: 1)))
+    }
+
+    /// #90：⌘← 到第一张，⌥← ⌥→ 翻一屏；搜索框里有文字时交给搜索框移动插入点，和 ← → 一样。
+    @Test func commandAndOptionArrowsJumpLikeArrowsSelectCards() {
         let commandLeft = PanelKey(keyCode: kVK_LeftArrow, command: true, characters: "\u{F702}")
         let commandRight = PanelKey(keyCode: kVK_RightArrow, command: true, characters: "\u{F703}")
-        #expect(action(commandLeft, Self.onCards) == .run(.switchTab(by: -1)))
-        #expect(action(commandRight, Self.searchEmpty) == .run(.switchTab(by: 1)))
-        // 搜索框里有文字时，⌘← ⌘→ 把插入点移到行首、行尾。
-        #expect(action(commandLeft, Self.searching) == .passThrough)
+        let optionLeft = PanelKey(keyCode: kVK_LeftArrow, option: true, characters: "\u{F702}")
+        let optionRight = PanelKey(keyCode: kVK_RightArrow, option: true, characters: "\u{F703}")
+        #expect(action(commandLeft, Self.onCards) == .run(.selectFirst))
+        #expect(action(optionLeft, Self.onCards) == .run(.movePage(by: -1)))
+        #expect(action(optionRight, Self.onCards) == .run(.movePage(by: 1)))
+        #expect(action(commandLeft, Self.searchEmpty) == .run(.selectFirst))
+        for key in [commandLeft, commandRight, optionLeft, optionRight] {
+            #expect(action(key, Self.searching) == .passThrough)
+        }
+        // ⌘→ 默认没有分配给命令，和 → 一样移一张（#69 的规则）；录成别的命令的快捷键时执行那个命令。
+        #expect(action(commandRight, Self.onCards) == .run(.moveSelection(by: 1)))
+        #expect(action(commandRight, Self.searchEmpty) == .run(.moveSelection(by: 1)))
+        var shortcuts = PanelKeymap.defaultShortcuts
+        shortcuts[.nextTab] = KeyCombo(keyCode: kVK_RightArrow, modifiers: [.command])
+        #expect(PanelKeymap.action(for: commandRight, in: Self.onCards, shortcuts: shortcuts) == .run(.switchTab(by: 1)))
+    }
+
+    /// #83：面板内快捷键录成单个字母后，面板里按它执行命令，搜索框里有文字时也不再打进去。
+    @Test func aSingleLetterPanelShortcutRunsInsteadOfTyping() {
+        var shortcuts = PanelKeymap.defaultShortcuts
+        shortcuts[.nextTab] = KeyCombo(keyCode: kVK_ANSI_Q, modifiers: [])
+        let q = PanelKey(keyCode: kVK_ANSI_Q, characters: "q")
+        #expect(PanelKeymap.action(for: q, in: Self.onCards, shortcuts: shortcuts) == .run(.switchTab(by: 1)))
+        #expect(PanelKeymap.action(for: q, in: Self.searching, shortcuts: shortcuts) == .run(.switchTab(by: 1)))
+        // 输入法组字时仍然交给输入法。
+        var composing = Self.searching
+        composing.composing = true
+        #expect(PanelKeymap.action(for: q, in: composing, shortcuts: shortcuts) == .passThrough)
+        // 没录成快捷键的字母照样打进搜索框。
+        #expect(action(q, Self.onCards) == .focusSearchThenPassThrough)
     }
 
     @Test func commandLettersPinCreateEditShowInHistoryAndConvert() {
@@ -294,5 +330,36 @@ import Testing
         #expect(PanelKeymap.action(for: commandA, in: Self.onCards, shortcuts: editCombo) == .run(.switchTab(by: 1)))
         #expect(PanelKeymap.action(for: commandA, in: Self.searchEmpty, shortcuts: editCombo) == .run(.switchTab(by: 1)))
         #expect(PanelKeymap.action(for: commandA, in: Self.searching, shortcuts: editCombo) == .passThrough)
+    }
+
+    /// `@` 候选列表、预览开着时比面板内快捷键先处理的键，录制时也算面板固定按键（Codex 第三轮审查）。
+    @Test func keysTheSuggestionsOrThePreviewTakeFirstCountAsFixed() {
+        func title(_ keyCode: Int, _ modifiers: KeyCombo.Modifiers) -> String? {
+            PanelKeymap.fixedShortcutTitle(for: KeyCombo(keyCode: keyCode, modifiers: modifiers))
+        }
+        #expect(title(kVK_Tab, [.shift]) == "选中候选项")
+        #expect(title(kVK_UpArrow, [.shift]) == "在候选项之间移动")
+        #expect(title(kVK_DownArrow, [.shift]) == "在候选项之间移动")
+        #expect(title(kVK_Escape, [.shift]) == "关闭预览")
+        #expect(title(kVK_Escape, [.command]) == "关闭预览")
+        #expect(title(kVK_Space, [.shift]) == "关闭预览")
+        #expect(title(kVK_Space, [.option]) == "关闭预览")
+        // 按着 ⌘ 的空格、⌃Tab 这些候选列表和预览不处理，可以录。
+        #expect(title(kVK_Space, [.command]) == nil)
+        #expect(title(kVK_Tab, [.control]) == nil)
+        #expect(title(kVK_UpArrow, [.option]) == nil)
+    }
+
+    /// 预览多个文件时只有不带 ⇧ 的 ⌥← ⌥→ 换文件：录成面板内快捷键的 ⇧⌥→ 照样执行（Codex 第四轮审查）。
+    @Test func shiftOptionArrowsAreLeftToTheRecordedShortcut() {
+        var context = Self.onCards
+        context.previewShown = true
+        context.previewHasSeveralFiles = true
+        let optionRight = PanelKey(keyCode: kVK_RightArrow, option: true)
+        let shiftOptionRight = PanelKey(keyCode: kVK_RightArrow, shift: true, option: true)
+        let custom: [PanelShortcutAction: KeyCombo] = [.nextTab: KeyCombo(keyCode: kVK_RightArrow, modifiers: [.shift, .option])]
+        #expect(PanelKeymap.fixedShortcutTitle(for: shiftOptionRight.keyCombo) == nil)
+        #expect(PanelKeymap.action(for: optionRight, in: context, shortcuts: custom) == .run(.previewFile(by: 1)))
+        #expect(PanelKeymap.action(for: shiftOptionRight, in: context, shortcuts: custom) == .run(.switchTab(by: 1)))
     }
 }

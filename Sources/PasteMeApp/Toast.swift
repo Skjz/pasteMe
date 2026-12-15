@@ -1,16 +1,31 @@
 import AppKit
 import SwiftUI
 
-/// 在鼠标所在屏幕的下方短暂显示一行提示，例如“已暂停记录”。不接收鼠标和键盘，不打断当前操作。
+/// 在鼠标所在屏幕的下方短暂显示一行提示，例如“已暂停记录”。不接收键盘，不打断当前操作；
+/// 给了 `onClick` 的提示（例如「已更新到 PasteMe x.y.z」）可以点，停留得也久一些，其余的不接收鼠标。
 @MainActor
 final class Toast {
     private let panel: NSPanel
     private var hideWork: DispatchWorkItem?
+    /// 为 false 时不开窗口，只把提示记进 `shown`。测试用：测试并行跑，每个都开一个真的窗口的话，
+    /// 会在屏幕下方叠成一摞，能点的提示还可能被点到、打开网页。
+    private let showsWindow: Bool
+    /// 不开窗口时显示过的提示，按显示的顺序。
+    private(set) var shown: [Shown] = []
+
+    struct Shown: Equatable {
+        let message: String
+        let detail: String?
+        let clickable: Bool
+    }
 
     /// 提示停留的时间，不含淡入淡出。
     private static let duration = 1.4
+    /// 能点的提示停留的时间，留出移过去点的工夫。
+    private static let clickableDuration = 5.0
 
-    init() {
+    init(showsWindow: Bool = true) {
+        self.showsWindow = showsWindow
         panel = NSPanel(
             contentRect: .zero,
             styleMask: [.nonactivatingPanel, .borderless],
@@ -29,8 +44,23 @@ final class Toast {
     /// - Parameters:
     ///   - symbol: SF Symbol 的名字。
     ///   - detail: 第二行的小字，可以省略。
-    func show(_ message: String, detail: String? = nil, symbol: String) {
-        let hosting = NSHostingView(rootView: ToastView(message: message, detail: detail, symbol: symbol))
+    ///   - onClick: 点了提示时做什么，点完提示收起。为 nil 时提示不接收鼠标。
+    func show(_ message: String, detail: String? = nil, symbol: String, onClick: (@MainActor () -> Void)? = nil) {
+        guard showsWindow else {
+            shown.append(Shown(message: message, detail: detail, clickable: onClick != nil))
+            return
+        }
+        let view = ToastView(message: message, detail: detail, symbol: symbol)
+        let hosting: NSView
+        if let onClick {
+            hosting = NSHostingView(rootView: view.contentShape(.rect).onTapGesture { [weak self] in
+                onClick()
+                self?.panel.orderOut(nil)
+            })
+        } else {
+            hosting = NSHostingView(rootView: view)
+        }
+        panel.ignoresMouseEvents = onClick == nil
         let size = hosting.fittingSize
         panel.contentView = WindowBackground.make(cornerRadius: 14, material: .hudWindow, content: hosting)
 
@@ -66,7 +96,7 @@ final class Toast {
             }
         }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 + Self.duration, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 + (onClick == nil ? Self.duration : Self.clickableDuration), execute: work)
     }
 }
 
