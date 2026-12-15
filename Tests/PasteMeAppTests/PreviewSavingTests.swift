@@ -81,6 +81,44 @@ import PasteMeCore
         #expect(try store.item(id: a)?.title == "问候")
     }
 
+    /// 保存后预览还停在这一条（要换到的乙被合并进来了）：标题和字数换成保存后的，正文编辑器不重新载入，光标留在原处。
+    /// 接着再改正文，合并来的标题还在；清空它也能去掉。
+    @Test func theHeaderShowsTheSavedClipWhenThePreviewStaysOnIt() throws {
+        let a = try insert("甲", at: 2)
+        let b = try insert("乙的内容", title: "问候", at: 1)
+        model.didShow()
+        try edit(a, to: "乙的内容")
+        let revision = state.revision
+        let card = try #require(model.items.first { $0.id == b })
+        model.selectedID = b
+        #expect(state.clipToFollow(card, in: model) == nil)
+        #expect(state.item?.id == a && state.item?.textLength == 4 && state.content?.text == "乙的内容")
+        #expect(state.title == "问候" && !state.titleEdited)
+        #expect(state.revision == revision)
+
+        textView.string = "再改一次"
+        state.bodyEdited = true
+        state.save(to: model)
+        #expect(try store.item(id: a)?.title == "问候")
+        state.title = ""
+        state.save(to: model)
+        #expect(try store.item(id: a)?.title == nil)
+    }
+
+    /// 改正文时标题也改了：合并后标题框里还是刚写的标题，不换成另一条的。
+    @Test func theHeaderKeepsATitleTypedWithTheMergedText() throws {
+        let a = try insert("甲", at: 2)
+        let b = try insert("乙", title: "问候", at: 1)
+        model.didShow()
+        try edit(a, to: "乙")
+        state.title = "新标题 "
+        let card = try #require(model.items.first { $0.id == b })
+        model.selectedID = b
+        #expect(state.clipToFollow(card, in: model) == nil)
+        #expect(state.title == "新标题 " && !state.titleEdited)
+        #expect(try store.item(id: a)?.title == "新标题")
+    }
+
     /// ⌘N 写下和有标题的乙相同的文字、没起标题：用的是乙这一条，它的标题留着。
     @Test func newTextThatIsAlreadyThereKeepsItsTitle() throws {
         let b = try insert("乙", title: "问候", at: 1)

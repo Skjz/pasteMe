@@ -128,8 +128,25 @@ final class PreviewState {
     /// 预览开着时选中的卡片换成了 `item`：先保存这里的修改，再从列表里重新取它。保存时可能和它合并、把它删掉了，这时为 nil：
     /// 面板已经改选了留下的那条（`HistoryModel.saveEdits`），预览接着显示那条，不换到被删掉的这条。
     func clipToFollow(_ item: ClipItem, in model: HistoryModel) -> ClipItem? {
-        save(to: model)
-        return model.items.first { $0.id == item.id }
+        let titleEdited = self.titleEdited
+        let shownID = save(to: model)
+        if let next = model.items.first(where: { $0.id == item.id }) { return next }
+        // 保存时面板改选了别的卡片的话，预览已经换过去了，不用再读。
+        if self.item?.id == shownID { showSaved(keepingTitle: titleEdited, in: model) }
+        return nil
+    }
+
+    /// 保存后预览还停在这一条：窄栏里的标题和字数换成保存后的（合并时可能用了另一条的标题）。
+    /// 编辑器里已经是保存的文字，不重新载入（`revision` 不变），光标和撤销都留着。
+    /// 刚改过标题时（`keepingTitle`）标题框里就是要保存的，不动它，存失败了也不会丢。
+    private func showSaved(keepingTitle: Bool, in model: HistoryModel) {
+        guard let shown = item, let saved = model.clipToOpen(shown, after: nil),
+              let savedContent = model.content(of: saved.id) else { return }
+        item = saved
+        content = savedContent
+        guard !keepingTitle else { return }
+        title = saved.title ?? ""
+        originalTitle = title
     }
 }
 
@@ -215,7 +232,7 @@ final class PreviewController: NSObject, NSWindowDelegate {
     func follow(_ item: ClipItem?) {
         guard isVisible, !state.isNewText else { return }
         // 列表空了，预览的这条也不在了（删掉了最后一张）：关掉预览，不然预览里还是删掉的那条，接着输入的字存不下来。
-        // 只是搜索暂时没有结果（输入法组字时搜的是拼音）时不关，有结果了接着跟。
+        // 只是搜索没有结果（例如打错了字）时不关，有结果了接着跟。
         guard let item else {
             if let shown = state.item, model.clipToOpen(shown, after: nil) == nil { close() }
             return
