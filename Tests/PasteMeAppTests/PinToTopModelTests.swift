@@ -286,7 +286,7 @@ import PasteMeCore
             let id = try store.insert(ClipContent(kind: .text, text: "entry \(i)"), source: nil, at: Date(timeIntervalSince1970: TimeInterval(i)))
             if i == 300 { target = id }
         }
-        let position = try #require(try store.historyPosition(of: target))
+        let position = try #require(try store.position(of: target, matching: ClipQuery()))
         #expect(position == 50 + 300)
         let model = HistoryModel(store: store)
         model.didShow()

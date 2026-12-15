@@ -6,7 +6,7 @@ import Testing
 @testable import PasteMeApp
 import PasteMeCore
 
-/// 检查更新、自动安装和手动安装。提示框换成只记标题的 `runAlert`，提示换成不开窗口的 `Toast`，下载、安装、重启都是假的。
+/// 检查更新、自动安装和手动安装。提示框换成只记标题和正文、不弹窗的 `runAlert`，提示换成不开窗口的 `Toast`，下载、安装、重启都是假的。
 @MainActor
 @Suite final class UpdaterTests {
     let suiteName = "PasteMeTests.Updater.\(UUID().uuidString)"

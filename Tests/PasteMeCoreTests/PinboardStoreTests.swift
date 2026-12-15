@@ -156,9 +156,9 @@ import Testing
         let b = try insert("b", at: 2)
         try insert("c", at: 3)
 
-        #expect(try store.historyPosition(of: a) == 2)
-        #expect(try store.historyPosition(of: b) == 1)
-        #expect(try store.historyPosition(of: 42) == nil)
+        #expect(try store.position(of: a, matching: ClipQuery()) == 2)
+        #expect(try store.position(of: b, matching: ClipQuery()) == 1)
+        #expect(try store.position(of: 42, matching: ClipQuery()) == nil)
     }
 
     @Test func nextColorCyclesThroughThePalette() {

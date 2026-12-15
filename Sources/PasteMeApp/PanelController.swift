@@ -159,6 +159,7 @@ final class PanelController: NSObject, NSWindowDelegate, NSDraggingSource {
             guard let self, self.preview.isVisible else { return }
             self.preview.follow(self.model.selectedItem)
         }
+        model.onDelete = { [weak self] in self?.preview.clipDeleted($0) }
         model.onWillEditTitle = { [weak self] in self?.preview.close() }
         model.onBlankClick = { [weak self] in self?.preview.close() }
         preview.onResignKey = { [weak self] in self?.keyMovedAway() }

@@ -26,7 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Editing a clip in the preview so that its text matches another clip no longer drops the title it took over from that clip, and writing text with ⌘N that is already in the history, without a title, no longer removes that clip's title.
-- Deleting the last card while the preview shows it now closes the preview, instead of leaving the deleted clip there, where anything you typed could not be saved.
+- Deleting the last card while the preview shows it now closes the preview, and deleting a card that was previewed from the right-click menu without being selected switches the preview to the selected card, instead of leaving the deleted clip there, where anything you typed could not be saved.
+- 在历史里查看 on a clip that an unsaved edit in the preview has just made identical to the previewed one now selects the clip that is kept. Before, no card was selected and ↩ or ⌘⌫ acted on the first one.
+- Undoing a deletion with ⌘Z, or writing new text with ⌘N, while a search or filter hides that clip now clears the search and selects the clip. Before, it was not in the list, and ↩ or ⌘⌫ acted on the first card.
 
 ## [0.3.1] - 2026-11-21
 

@@ -46,7 +46,7 @@ final class PreviewState {
     }
 
     var isNewText: Bool { item == nil }
-    /// 文本和新建的文本可以改正文；链接只在编辑时可以改，平时显示网页（#52）。
+    /// 文本和新建的文本可以改正文；链接只在编辑时可以改，平时显示网页（#52）。能改正文时显示的就是正文编辑器。
     var bodyIsEditable: Bool {
         guard let item else { return true }
         return item.kind == .text || (item.kind == .link && !showsWebPage)
@@ -125,9 +125,29 @@ final class PreviewState {
         return model.clipToOpen(item, after: shownID)
     }
 
+    /// 面板的选中项变了以后预览怎么办（`follow(_:in:)`）。
+    enum Follow {
+        /// 还显示现在这一条。
+        case stay
+        case show(ClipItem, ClipContent)
+        case close
+    }
+
+    /// 预览开着时选中的卡片换成了 `item`，列表空了时为 nil。先保存这里的修改，再看预览换成哪一条。正在新建文本时不换。
+    func follow(_ item: ClipItem?, in model: HistoryModel) -> Follow {
+        guard let shown = self.item else { return .stay }
+        // 列表空了，预览的这条也不在了（删掉了最后一张）：关掉预览，不然预览里还是删掉的那条，接着输入的字存不下来。
+        // 只是搜索没有结果（例如打错了字）、或者列表读失败时不关，有结果了接着跟。
+        guard let item else { return model.isDeleted(shown.id) ? .close : .stay }
+        guard item.id != shown.id, let next = clipToFollow(item, in: model) else { return .stay }
+        // 内容读不出来：不显示空白的正文编辑器，关掉预览。
+        guard let content = model.content(of: next.id) else { return .close }
+        return .show(next, content)
+    }
+
     /// 预览开着时选中的卡片换成了 `item`：先保存这里的修改，再从列表里重新取它。保存时可能和它合并、把它删掉了，这时为 nil：
     /// 面板已经改选了留下的那条（`HistoryModel.saveEdits`），预览接着显示那条，不换到被删掉的这条。
-    func clipToFollow(_ item: ClipItem, in model: HistoryModel) -> ClipItem? {
+    private func clipToFollow(_ item: ClipItem, in model: HistoryModel) -> ClipItem? {
         let titleEdited = self.titleEdited
         let shownID = save(to: model)
         if let next = model.items.first(where: { $0.id == item.id }) { return next }
@@ -138,7 +158,7 @@ final class PreviewState {
 
     /// 保存后预览还停在这一条：窄栏里的标题和字数换成保存后的（合并时可能用了另一条的标题）。
     /// 编辑器里已经是保存的文字，不重新载入（`revision` 不变），光标和撤销都留着。
-    /// 刚改过标题时（`keepingTitle`）标题框里就是要保存的，不动它，存失败了也不会丢。
+    /// 刚改过标题时（`keepingTitle`）标题框里就是刚交出去保存的，不动它。
     private func showSaved(keepingTitle: Bool, in model: HistoryModel) {
         guard let shown = item, let saved = model.clipToOpen(shown, after: nil),
               let savedContent = model.content(of: saved.id) else { return }
@@ -228,24 +248,26 @@ final class PreviewController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// 选中的卡片变了：保存当前的修改，换成新的条目。正在新建文本时不换。
+    /// 选中的卡片变了：保存当前的修改，换成新的条目（`PreviewState.follow`）。
     func follow(_ item: ClipItem?) {
-        guard isVisible, !state.isNewText else { return }
-        // 列表空了，预览的这条也不在了（删掉了最后一张）：关掉预览，不然预览里还是删掉的那条，接着输入的字存不下来。
-        // 只是搜索没有结果（例如打错了字）时不关，有结果了接着跟。
-        guard let item else {
-            if let shown = state.item, model.clipToOpen(shown, after: nil) == nil { close() }
-            return
-        }
-        guard item.id != state.item?.id, let item = state.clipToFollow(item, in: model) else { return }
-        // 内容读不出来：不显示空白的正文编辑器，关掉预览。
-        guard let content = model.content(of: item.id) else {
+        guard isVisible else { return }
+        switch state.follow(item, in: model) {
+        case .stay:
+            break
+        case .close:
             close()
-            return
+        case .show(let item, let content):
+            state.load(item, content: content)
+            showWebPage(after: WebPreviewLoader.followDelay)
+            if let panelFrame { place(above: panelFrame) }
         }
-        state.load(item, content: content)
-        showWebPage(after: WebPreviewLoader.followDelay)
-        if let panelFrame { place(above: panelFrame) }
+    }
+
+    /// `id` 这一条删掉了。预览的正是它、它又不是选中的那张（右键预览、再右键删除）时，换成选中的卡片，
+    /// 不然预览里还是删掉的那条，接着输入的字存不下来。
+    func clipDeleted(_ id: Int64) {
+        guard state.item?.id == id else { return }
+        follow(model.selectedItem)
     }
 
     /// 几个文件的条目：换成预览第 `index` 个，窗口按这个文件重新定大小。
@@ -592,15 +614,21 @@ private struct PreviewView: View {
 
     @ViewBuilder
     private var content: some View {
+        // 文本和编辑中的链接用同一个分支里的编辑器：链接改成普通文字、保存后还停在这一条时，编辑器不重建，撤销记录和光标还在。
+        if state.bodyIsEditable {
+            PreviewTextEditor(state: state)
+        } else {
+            readOnlyContent
+        }
+    }
+
+    @ViewBuilder
+    private var readOnlyContent: some View {
         switch state.item?.kind {
         case nil, .text:
-            PreviewTextEditor(state: state)
+            EmptyView()
         case .link:
-            if state.showsWebPage {
-                WebPreviewPane(loader: web, address: state.content?.text ?? "")
-            } else {
-                PreviewTextEditor(state: state)
-            }
+            WebPreviewPane(loader: web, address: state.content?.text ?? "")
         case .image:
             if let data = state.content?.image, let image = NSImage(data: data) {
                 ZoomableImage(image: image, state: state)

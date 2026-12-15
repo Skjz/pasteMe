@@ -214,6 +214,12 @@ struct HistoryView: View {
                 transaction.disablesAnimations = true
                 withTransaction(transaction) { proxy.scrollTo(jump.id, anchor: .leading) }
             }
+            // 列表刚从空的变成有卡片时（例如搜索没有结果时按 ⌘Z 放回一条，#90），这个视图是新建的，上面几个收不到之前的变化：
+            // 选中的不是第一张时直接把它放到屏幕中间。选中的是第一张时不滚，它已经在最左边。
+            .onAppear {
+                guard let id = model.selectedID, id != model.cards.first?.id else { return }
+                proxy.scrollTo(id, anchor: .center)
+            }
             // 呼出面板时从最前面开始显示：上次可能用触控板滚到了后面，而选中项还是第一张，上面的 scrollTo 不会触发。
             // 已经在最前面时不滚：再滚一次，呼出动画会多缺一帧。
             .onChange(of: model.showCount) {

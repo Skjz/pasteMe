@@ -318,12 +318,8 @@ public final class ClipStore {
         try items(matching: ClipQuery(ids: [id], limit: 1)).first
     }
 
-    /// 条目在历史里排第几（从 0 开始）：按 `items(matching:)` 的顺序排在它前面的有多少条。不存在时为 nil。
-    public func historyPosition(of id: Int64) throws -> Int? {
-        try position(of: id, matching: ClipQuery())
-    }
-
-    /// 条目在 `query` 的结果里排第几（从 0 开始），不看 `limit`。不在结果里时为 nil。只用于不按 Pinboard 的查询。
+    /// 条目在 `query` 的结果里排第几（从 0 开始）：按 `items(matching:)` 的顺序排在它前面的有多少条，不看 `limit`。
+    /// 不在结果里时为 nil。只用于不按 Pinboard 的查询。
     public func position(of id: Int64, matching query: ClipQuery) throws -> Int? {
         precondition(query.pinboardID == nil, "Pinboard 里按固定的位置排，不按置顶和时间")
         var condition = ""

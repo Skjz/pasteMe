@@ -150,6 +150,25 @@ import PasteMeCore
         #expect(panel.dust.frames[selected]?.minX == 30)
     }
 
+    /// 搜索没有结果时按 ⌘Z 放回后面的一条：卡片列表这时才新建出来，选中的那张直接在屏幕中间，不停在最前面（#90）。
+    @Test func aListThatAppearsWithALaterCardSelectedShowsIt() throws {
+        let panel = try Panel(count: 30)
+        spin(timeout: 0.3)
+        panel.model.selectedID = panel.model.items[20].id
+        spin(timeout: 0.4)
+        let restored = try #require(panel.model.selectedID)
+        panel.model.delete()
+        panel.model.query = "没有这个"
+        spin(timeout: 0.4)
+        #expect(panel.model.cards.isEmpty)
+        panel.model.undoDelete()
+        #expect(panel.model.query.isEmpty && panel.model.selectedID == restored)
+        spin(timeout: 0.6)
+        try expectFirstVisibleCard(in: panel)
+        let frame = try #require(panel.dust.frames[restored])
+        #expect(abs(frame.midX - 850) < 30, "放回的卡片在 \(frame)")
+    }
+
     /// 模型记下的那张卡片完整显示，它左边那张没有。`CardDust` 记的位置以 `HistoryView` 的左边为准，就是滚动区域的左边。
     private func expectFirstVisibleCard(in panel: Panel) throws {
         let first = panel.model.firstVisibleCard

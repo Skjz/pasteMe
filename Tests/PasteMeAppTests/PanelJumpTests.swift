@@ -182,6 +182,19 @@ import PasteMeCore
         #expect(selectedIndex == pinned + 350)
     }
 
+    /// 「在历史里查看」第 200 张：它正好是平常读出的最后一张，后面接着读，放到屏幕中间时右边才有卡片。
+    /// 第 301 张在读出的 200 条以外，读到它后面 100 条。
+    @Test(arguments: [199, 300])
+    func showingAClipInHistoryReadsPastIt(index: Int) throws {
+        let target = ids[Self.count - 1 - index]
+        model.query = try #require(try store.item(id: target)?.preview)
+        #expect(model.selectedID == target && model.items.count < 200)
+        model.showInHistory()
+        #expect(model.query.isEmpty && model.selectedID == target && selectedIndex == index)
+        #expect(model.items.count == 400)
+        #expect(model.items.map(\.id) == Array(ids.reversed().prefix(400)))
+    }
+
     /// 搜索 x 时往后读了一段，再用 ⌘N 新建一条不含 x 的文本：清空搜索，新条目在列表里、被选中，读取条数回到平常的。
     @Test func newTextThatDoesNotMatchTheSearchClearsIt() {
         model.query = "x"
