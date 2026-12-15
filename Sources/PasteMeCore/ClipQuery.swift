@@ -33,7 +33,7 @@ public struct ClipQuery: Sendable, Equatable {
     public var inPinboards: Set<Int64>?
     /// 最多返回多少条。
     public var limit: Int
-    /// 跳过排在前面的多少条（#90：⌘→ 只读结果末尾的一段）。
+    /// 跳过排在前面的多少条（#90：「历史」往后接着读时跳过已经读出来的）。
     public var offset = 0
 
     public init(

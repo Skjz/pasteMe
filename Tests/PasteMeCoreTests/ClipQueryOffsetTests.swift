@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import PasteMeCore
 
-/// ⌘→ 只读结果末尾的一段（#90）：带 `offset` 的查询先取这一段的 id 再读内容，顺序和条数要和一次读出来的一样。
+/// 「历史」往后接着读（#90）：带 `offset` 的查询先取这一段的 id 再读内容，顺序和条数要和一次读出来的一样。
 @Suite struct ClipQueryOffsetTests {
     let store: ClipStore
 
@@ -22,7 +22,6 @@ import Testing
         for text in ["", "even"] {
             var all = ClipQuery(text: text, limit: 100)
             let everything = try store.items(matching: all).map(\.id)
-            #expect(try store.count(matching: all) == everything.count)
             for (offset, limit) in [(0, 10), (7, 5), (25, 100), (everything.count - 3, 10)] {
                 all.offset = offset
                 all.limit = limit

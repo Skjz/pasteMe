@@ -196,20 +196,25 @@ import Testing
         #expect(action(commandRightBracket, Self.searching) == .run(.switchTab(by: 1)))
     }
 
-    /// #90：⌘← ⌘→ 到第一张、最后一张，⌥← ⌥→ 翻一屏；搜索框里有文字时交给搜索框移动插入点，和 ← → 一样。
+    /// #90：⌘← 到第一张，⌥← ⌥→ 翻一屏；搜索框里有文字时交给搜索框移动插入点，和 ← → 一样。
     @Test func commandAndOptionArrowsJumpLikeArrowsSelectCards() {
         let commandLeft = PanelKey(keyCode: kVK_LeftArrow, command: true, characters: "\u{F702}")
         let commandRight = PanelKey(keyCode: kVK_RightArrow, command: true, characters: "\u{F703}")
         let optionLeft = PanelKey(keyCode: kVK_LeftArrow, option: true, characters: "\u{F702}")
         let optionRight = PanelKey(keyCode: kVK_RightArrow, option: true, characters: "\u{F703}")
         #expect(action(commandLeft, Self.onCards) == .run(.selectFirst))
-        #expect(action(commandRight, Self.onCards) == .run(.selectLast))
         #expect(action(optionLeft, Self.onCards) == .run(.movePage(by: -1)))
         #expect(action(optionRight, Self.onCards) == .run(.movePage(by: 1)))
-        #expect(action(commandRight, Self.searchEmpty) == .run(.selectLast))
+        #expect(action(commandLeft, Self.searchEmpty) == .run(.selectFirst))
         for key in [commandLeft, commandRight, optionLeft, optionRight] {
             #expect(action(key, Self.searching) == .passThrough)
         }
+        // ⌘→ 默认没有分配给命令，和 → 一样移一张（#69 的规则）；录成别的命令的快捷键时执行那个命令。
+        #expect(action(commandRight, Self.onCards) == .run(.moveSelection(by: 1)))
+        #expect(action(commandRight, Self.searchEmpty) == .run(.moveSelection(by: 1)))
+        var shortcuts = PanelKeymap.defaultShortcuts
+        shortcuts[.nextTab] = KeyCombo(keyCode: kVK_RightArrow, modifiers: [.command])
+        #expect(PanelKeymap.action(for: commandRight, in: Self.onCards, shortcuts: shortcuts) == .run(.switchTab(by: 1)))
     }
 
     /// #83：面板内快捷键录成单个字母后，面板里按它执行命令，搜索框里有文字时也不再打进去。

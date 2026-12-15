@@ -3,7 +3,7 @@ import Testing
 @testable import PasteMeApp
 import PasteMeCore
 
-/// ⌘← ⌘→ 到开头、末尾，⌥← ⌥→ 翻一屏（#90）。「历史」分批读：平常只读最新的 200 条，⌘→ 只读末尾的 200 条。
+/// ⌘← 到开头，⌥← ⌥→ 翻一屏（#90）。「历史」平常只读最新的 200 条，移到、翻到、滚到已读的最后一张时往后接着读。
 @MainActor
 @Suite struct PanelJumpTests {
     let store: ClipStore
@@ -28,30 +28,26 @@ import PasteMeCore
         model.items.firstIndex { $0.id == model.selectedID }
     }
 
-    @Test func commandRightSelectsTheLastClipOfTheWholeHistory() throws {
+    /// 一直往后移：整个历史都读得到，停在最早的一条。重新读取以后还是这些条目，选中的不变。
+    @Test func movingOnReadsTheWholeHistory() {
         #expect(model.items.count == 200)
-        model.selectLast()
+        for _ in 0..<Self.count { model.moveSelection(by: 1) }
         #expect(model.selectedID == ids[0])
-        #expect(model.items.last?.id == ids[0])
-        // 只读末尾的一段。
-        #expect(model.items.count == 200)
-        #expect(model.items.first?.id == ids[199])
-        #expect(model.scrollJump?.id == ids[0] && model.scrollJump?.edge == .trailing)
-    }
-
-    @Test func commandRightWhileSearchingSelectsTheLastResult() {
-        model.query = "x"
-        model.selectLast()
-        #expect(model.selectedID == ids[0])
-        #expect(model.items.allSatisfy { $0.preview?.hasPrefix("x") == true })
+        #expect(model.items.map(\.id) == Array(ids.reversed()))
+        model.reload()
+        #expect(model.items.map(\.id) == Array(ids.reversed()) && model.selectedID == ids[0])
     }
 
     @Test func commandLeftGoesBackToTheNewestAndTheUsualBatch() {
-        model.selectLast()
+        model.moveSelection(by: 250)
+        #expect(model.items.count > 250)
+        // 选中项只变一次，直接是第一条：预览开着时不会先读别的。
+        var selections: [Int64?] = []
+        model.onSelectionChange = { [model] in selections.append(model.selectedID) }
         model.selectFirst()
-        #expect(model.selectedID == ids.last)
+        #expect(selections == [ids.last])
         #expect(model.items.count == 200 && model.items.first?.id == ids.last)
-        #expect(model.scrollJump?.id == ids.last && model.scrollJump?.edge == .leading)
+        #expect(model.scrollJump?.id == ids.last)
         // 已经在最前面时也滚一次：用触控板滚到了后面时要回来。
         let serial = model.scrollJump?.serial
         model.selectFirst()
@@ -67,7 +63,8 @@ import PasteMeCore
         model.movePage(by: -1)
         #expect(selectedIndex == 0)
 
-        model.selectLast()
+        model.moveSelection(by: Self.count)
+        #expect(model.selectedID == ids[0])
         model.movePage(by: 1)
         #expect(model.selectedID == ids[0])
     }
@@ -79,7 +76,7 @@ import PasteMeCore
         model.movePage(by: 1)
         #expect(selectedIndex == 12)
         // 选中的是屏幕上第 3 格，翻过去以后最左边一张是第 10 张。
-        #expect(model.scrollJump?.id == model.items[10].id && model.scrollJump?.edge == .leading)
+        #expect(model.scrollJump?.id == model.items[10].id)
     }
 
     @Test func optionRightReadsOnPastTheLoadedPart() {
@@ -100,43 +97,15 @@ import PasteMeCore
         #expect(model.selectedID == ids[Self.count - 201])
     }
 
-    @Test func movingBeforeTheTailReadsEarlierClips() {
-        model.selectLast()
-        let first = model.items.first?.id
-        model.moveSelection(by: -199)
-        #expect(model.selectedID == first && model.items.count == 200)
-        model.moveSelection(by: -1)
-        // 选中的是紧挨着的更新的一条，前面接着读了一段，视图直接把它放到左边。
-        #expect(model.selectedID == ids[200])
-        #expect(model.items.count > 200)
-        #expect(model.scrollJump?.id == ids[200] && model.scrollJump?.edge == .leading)
-        #expect(Set(model.items.map(\.id)).count == model.items.count)
-    }
-
-    @Test func pagingBackBeforeTheTailReadsEarlierClips() {
-        model.cardsPerPage = 5
-        model.selectLast()
-        model.moveSelection(by: -198)
-        #expect(selectedIndex == 1)
-        model.movePage(by: -1)
-        #expect(model.selectedID == ids[203])
-    }
-
-    @Test func readingEarlierAllTheWayBackStartsFromTheTopAgain() {
-        model.selectLast()
-        for _ in 0..<10 { model.moveSelection(by: -200) }
-        #expect(model.selectedID == ids.last)
-        #expect(model.items.count == Self.count)
-        // 回到从头读以后，重新读列表还是同样的这些条目。
-        model.reload()
-        #expect(model.items.count == Self.count && model.items.first?.id == ids.last)
-    }
-
     @Test func scrollingToTheLastCardReadsOn() {
         model.cardAppeared(model.items[100].id)
         #expect(model.items.count == 200)
         model.cardAppeared(model.items[199].id)
-        #expect(model.items.count > 200)
+        #expect(model.items.count == 400)
+        // ⌘← 刚让列表变短时，原来滚动位置上的最后一张会报出现：不读。
+        model.selectFirst()
+        model.cardAppeared(model.items[199].id)
+        #expect(model.items.count == 200)
     }
 
     @Test func cardsPerScreenFollowTheListWidth() {
@@ -147,90 +116,81 @@ import PasteMeCore
         #expect(HistoryView.cardsPerScreen(width: 10) == 1)
     }
 
-    @Test func pinboardsAreReadWholeSoTheLastCardIsAlreadyThere() throws {
+    /// Pinboard 整个读出来：⌘← 选中第一张、滚回最前面，往后移到最后一张就停住。
+    @Test func pinboardsAreReadWholeAndStopAtTheEnds() throws {
         let board = try store.createPinboard(name: "工作", color: .blue)
-        try store.pin(ids[0], to: board.id)
-        try store.pin(ids[1], to: board.id)
+        for index in 0..<3 { try store.pin(ids[index], to: board.id) }
         model.reloadPinboards()
         model.showTab(board.id)
-        model.selectLast()
-        #expect(model.selectedID == model.items.last?.id && model.items.count == 2)
+        let cards = model.items.map(\.id)
+        #expect(cards.count == 3)
+        model.moveSelection(by: 5)
+        #expect(model.selectedID == cards[2] && model.items.map(\.id) == cards)
+        model.selectFirst()
+        #expect(model.selectedID == cards[0] && model.scrollJump?.id == cards[0])
     }
 
-    /// ⌘→ 之后面板开着又记下了新条目：这一段跟着原来的条目走，选中的还是原来那条（Codex 审计 PR #95）。
-    @Test func aNewClipWhileAtTheEndKeepsTheSameSliceAndSelection() throws {
-        model.selectLast()
-        let before = model.items.map(\.id)
+    /// 往后读了几百条以后，面板开着又记下了新条目：选中的还是原来那条，后面读出来的也还在（Codex 审计 PR #95）。
+    @Test func aNewClipWhileFurtherBackKeepsTheSelection() throws {
+        model.moveSelection(by: 250)
+        let selected = model.selectedID, count = model.items.count
         try store.insert(ClipContent(kind: .text, text: "new"), source: nil, at: Date(timeIntervalSince1970: 10_000))
         model.reload()
-        #expect(model.items.map(\.id) == before)
-        #expect(model.selectedID == ids[0])
+        #expect(model.items.first?.preview == "new")
+        #expect(model.selectedID == selected && selectedIndex == 251)
+        #expect(model.items.count == count)
     }
 
-    @Test func deletingTheFirstCardOfTheSliceKeepsTheRest() {
-        model.selectLast()
-        let rest = Array(model.items.dropFirst().map(\.id))
-        model.moveSelection(by: -199)
-        model.delete()
-        #expect(Array(model.items.prefix(rest.count).map(\.id)) == rest)
-    }
-
-    /// ⌘N 在末尾那一段里新建：回到从头读，新条目在列表里、被选中。
-    @Test func newTextAtTheEndGoesBackToTheTop() {
-        model.selectLast()
+    /// 在后面用 ⌘N 新建：新条目在最前面、被选中。
+    @Test func newTextWhileFurtherBackSelectsIt() {
+        model.moveSelection(by: 250)
         model.addText("刚写的", rtf: nil, title: nil)
         let first = model.items.first
         #expect(first?.preview == "刚写的")
         #expect(model.selectedID == first?.id)
-        #expect(model.jumpToSelectionCount == 1)
     }
 
-    /// ⌘→ 之后又复制了一次这一段第一条的内容：它挪到了历史最前面，选中的还是原来那条（Codex 第二轮审计）。
-    @Test func copyingTheFirstOfTheSliceAgainKeepsTheSelection() throws {
-        model.selectLast()
-        try store.insert(ClipContent(kind: .text, text: "y199"), source: nil, at: Date(timeIntervalSince1970: 10_000))
-        model.reload()
-        #expect(model.selectedID == ids[0])
-        #expect(model.items.last?.id == ids[0])
-        #expect(model.selectedItem?.id == ids[0])
-    }
-
-    /// 选中的条目自己被再复制了一次：它到了最前面，回到从头读，选中的还是它。
+    /// 选中的条目自己被再复制了一次：它到了最前面，选中的还是它（Codex 第二轮审计）。
     @Test func copyingTheSelectedClipAgainFollowsIt() throws {
-        model.selectLast()
-        model.moveSelection(by: -199)
-        let selected = try #require(model.selectedID)
-        try store.insert(ClipContent(kind: .text, text: "y199"), source: nil, at: Date(timeIntervalSince1970: 10_000))
+        model.moveSelection(by: 250)
+        let selected = try #require(model.selectedItem)
+        let text = try #require(selected.preview)
+        try store.insert(ClipContent(kind: .text, text: text), source: nil, at: Date(timeIntervalSince1970: 10_000))
         model.reload()
-        #expect(model.selectedID == selected && model.items.first?.id == selected)
+        #expect(model.selectedID == selected.id && model.items.first?.id == selected.id)
     }
 
-    /// 在开头删掉一条、⌘→ 到末尾、⌘Z：放回的条目在这一段外面，列表回到开头并选中它。
-    @Test func undoingAtTheEndShowsTheRestoredClip() {
-        let newest = model.items.first?.id
+    /// 往后移 250 张删掉一条、⌘← 回到开头、⌘Z：放回的条目在读出的 200 条以外，多读到它后面 100 条，选中它、放到屏幕中间。
+    /// 置顶的条目全部读出，不占这 200 条。
+    @Test(arguments: [0, 1, 30, 220])
+    func undoingFurtherBackShowsTheRestoredClip(pinned: Int) throws {
+        for index in 0..<pinned { try store.setPinnedToTop(true, id: ids[Self.count - 1 - index]) }
+        model.reload()
+        model.selectFirst()
+        model.moveSelection(by: pinned + 250)
+        let deleted = try #require(model.selectedID)
         model.delete()
-        model.selectLast()
+        model.selectFirst()
+        #expect(model.items.count == pinned + 200 && !model.items.contains { $0.id == deleted })
+        let jumps = model.jumpToSelectionCount
         model.undoDelete()
-        #expect(model.selectedID == newest)
-        #expect(model.items.contains { $0.id == newest })
-        #expect(model.selectedItem?.id == newest)
+        #expect(model.selectedID == deleted && selectedIndex == pinned + 250)
+        #expect(model.items.count == pinned + 350)
+        #expect(model.jumpToSelectionCount == jumps + 1)
+        // 还能接着往后读。
+        model.moveSelection(by: 100)
+        #expect(selectedIndex == pinned + 350)
     }
 
-    /// 搜索 x 时在末尾用 ⌘N 新建一条不含 x 的文本：清空搜索，新条目在列表里、被选中。
+    /// 搜索 x 时往后读了一段，再用 ⌘N 新建一条不含 x 的文本：清空搜索，新条目在列表里、被选中，读取条数回到平常的。
     @Test func newTextThatDoesNotMatchTheSearchClearsIt() {
         model.query = "x"
-        model.selectLast()
+        model.moveSelection(by: 250)
+        #expect(model.items.count > 250)
         model.addText("只有 y", rtf: nil, title: nil)
         #expect(model.query.isEmpty)
         #expect(model.selectedItem?.preview == "只有 y")
-    }
-
-    /// ⌘→ 时选中项只变一次，直接是最后一条：预览开着时不会先把这一段的第一条读一遍。
-    @Test func jumpingToTheEndSelectsOnlyTheLastCard() {
-        var selections: [Int64?] = []
-        model.onSelectionChange = { [model] in selections.append(model.selectedID) }
-        model.selectLast()
-        #expect(selections == [ids[0]])
+        #expect(model.items.count == 200)
     }
 
     /// 一屏 5 张、从第 190 张往后翻：落在第 194 张，屏幕上到第 199 张，要接着往后读。
@@ -323,9 +283,9 @@ import PasteMeCore
         #expect(model.selectedID == ids[2])
     }
 
-    /// ⌘→ 以后选中最后一张，右键删掉它前面的一张：选中的还是原来那张，不跑到另一边的邻居上。
+    /// 选中最后一张，右键删掉它前面的一张：选中的还是原来那张，不跑到另一边的邻居上。
     @Test func deletingTheCardBeforeTheSelectedOneKeepsTheSelection() throws {
-        model.selectLast()
+        model.moveSelection(by: Self.count)
         let before = try #require(model.items.first { $0.id == ids[1] })
         model.delete(before)
         #expect(model.selectedID == ids[0])
@@ -340,66 +300,22 @@ import PasteMeCore
         #expect(model.selectedID == ids[Self.count - 201])
     }
 
-    /// 有置顶的条目时，从中间一段往前读到开头以后，还能接着往后读。
-    @Test func readingBackToTheTopWithAPinnedClipStillReadsOn() throws {
-        try store.setPinnedToTop(true, id: ids[Self.count - 1])
-        model.reload()
-        model.moveSelection(by: 250)
-        model.delete()
-        model.selectFirst()
-        model.undoDelete()
-        model.moveSelection(by: -101)
-        let loaded = model.items.count
-        let index = try #require(selectedIndex)
-        model.moveSelection(by: loaded - index)
-        #expect(model.items.count > loaded)
-    }
-
-    /// 置顶的（351 条）比往前读到开头时读出的（350 条）还多：之后也还能接着往后读（Codex 第四轮审查）。
-    @Test func readingBackToTheTopWithMorePinnedClipsThanLoadedStillReadsOn() throws {
+    /// 置顶的（351 条）比平常读的 200 条还多：置顶的全部读出，没置顶的照样读 200 条，移到最后一张还能接着往后读（Codex 第四轮审查）。
+    @Test func morePinnedClipsThanABatchStillReadsOn() throws {
         let pinned = 351
         for index in 0..<pinned { try store.setPinnedToTop(true, id: ids[Self.count - 1 - index]) }
         model.reload()
-        // 从第一张开始数：第 250 张是置顶的。
+        #expect(model.items.count == pinned + 200)
         model.selectFirst()
-        model.moveSelection(by: 250)
-        #expect(model.selectedItem?.pinnedToTopAt != nil)
-        model.delete()
-        model.selectLast()
-        model.undoDelete()
-        // 放回的条目在中间一段里，往前移出这一段时读到开头。
-        #expect(model.items.count < pinned)
-        model.moveSelection(by: -101)
-        // 回到从头读：置顶的全部读出，没置顶的至少 200 条。
-        #expect(model.items.count >= pinned + 200)
-        let loaded = model.items.count
-        let index = try #require(selectedIndex)
-        model.moveSelection(by: loaded - index)
-        #expect(model.items.count > loaded)
+        model.moveSelection(by: pinned + 200)
+        #expect(selectedIndex == pinned + 200 && model.items.count > pinned + 201)
+        #expect(Set(model.items.map(\.id)).count == model.items.count)
     }
 
     // MARK: - Codex 第五轮审查（PR #95）
 
-    /// 第二天筛选「昨天」（第一天的 300 条）、⌘→ 以后停在读出的这一段的第一张，过了午夜（「昨天」变成第二天）再按 ← 或 ⌥←：
-    /// 往前接着读的还是第一天的，列表里不会是两天的条目拼在一起（Codex 第五、六轮审查）。
-    @Test(arguments: [false, true])
-    func movingBackPastMidnightKeepsTheListToOneDay(byPage: Bool) throws {
-        let days = try TwoDays(first: 300, second: 300)
-        let model = days.model
-        model.cardsPerPage = 5
-        model.filters.timeRange = .yesterday
-        model.selectLast()
-        #expect(model.items.map(\.id) == Array(days.firstDay[0..<200].reversed()))
-        model.moveSelection(by: -199)
-        #expect(model.selectedID == days.firstDay[199])
-        try days.passMidnight()
-        if byPage { model.movePage(by: -1) } else { model.moveSelection(by: -1) }
-        #expect(model.items.map(\.id) == Array(days.firstDay.reversed()))
-        // 往前移一张、一屏（5 张）。
-        #expect(model.selectedID == days.firstDay[byPage ? 204 : 200])
-    }
-
-    /// 同上，往后：读出的是第一天最新的 200 条，选中最后一张，过了午夜再按 → 或 ⌥→：往后接着读的还是第一天的（Codex 第七轮审查）。
+    /// 第二天筛选「昨天」（第一天的 300 条），读出最新的 200 条，选中最后一张，过了午夜（「昨天」变成第二天）再按 → 或 ⌥→：
+    /// 往后接着读的还是第一天的，列表里不会是两天的条目拼在一起（Codex 第五、七轮审查）。
     @Test(arguments: [false, true])
     func movingOnPastMidnightKeepsTheListToOneDay(byPage: Bool) throws {
         let days = try TwoDays(first: 300, second: 300)
@@ -440,20 +356,21 @@ import PasteMeCore
         #expect(model.scrollJump?.id == sixth)
     }
 
-    /// ⌘→ 选中最后一张时预览先保存，正好和最后一张合并：滚到留下的那张，不滚向被删掉的。
-    @Test func jumpingToTheEndWhenTheLastCardIsMergedScrollsToTheOneLeft() throws {
-        let store = try ClipStore(path: ":memory:")
-        let oldest = try store.insert(ClipContent(kind: .text, text: "B"), source: nil, at: Date(timeIntervalSince1970: 1))
-        let edited = try store.insert(ClipContent(kind: .text, text: "A"), source: nil, at: Date(timeIntervalSince1970: 2))
-        _ = try store.insert(ClipContent(kind: .text, text: "C"), source: nil, at: Date(timeIntervalSince1970: 3))
-        let model = HistoryModel(store: store)
-        model.didShow()
-        model.moveSelection(by: 1)
+    /// 预览里把选中的第 251 张（或第 2 张）改成第一张的文字，⌘←：选中第一张时预览先保存、和它合并，留下的是改过的这条。
+    /// 选中它、滚到它，不选也不滚向被删掉的那条。
+    @Test(arguments: [1, 250])
+    func jumpingToTheStartWhenTheFirstCardIsMergedSelectsTheOneLeft(start: Int) throws {
+        model.moveSelection(by: start)
+        let edited = try #require(model.selectedID)
+        let newest = try #require(model.items.first), text = try #require(newest.preview)
         model.onSelectionChange = { [model] in
-            if model.selectedID == oldest { model.saveEdits(of: edited, text: "B", rtf: nil, title: nil) }
+            if model.selectedID == newest.id { model.saveEdits(of: edited, text: text, rtf: nil, title: nil) }
         }
-        model.selectLast()
-        #expect(model.selectedID == edited && model.scrollJump?.id == edited)
+        model.selectFirst()
+        #expect(try store.item(id: newest.id) == nil)
+        #expect(model.selectedID == edited && model.items.first?.id == edited)
+        #expect(model.scrollJump?.id == edited)
+        #expect(model.items.count == 200)
     }
 
     /// 右键「添加标题」时先关掉预览，保存时这张正好被合并掉了：不进入编辑标题，也不选它。
@@ -531,30 +448,9 @@ import PasteMeCore
         #expect(model.titleEditingID == card.id && model.titleDraft == "新标题")
     }
 
-    /// 201 条、选中第 3 张，预览里把它改成最后一张的文字，⌘→：要重新读末尾一段，选中最后一张时预览先保存、和它合并，
-    /// 改选留下的第 3 张。之后不再改选读出的最后一张，滚到第 3 张。
-    @Test func jumpingToTheEndThatRereadsWhenTheLastCardIsMergedKeepsTheOneLeft() throws {
-        let store = try ClipStore(path: ":memory:")
-        var ids: [Int64] = []
-        for index in 0..<201 {
-            ids.append(try store.insert(ClipContent(kind: .text, text: "c\(index)"), source: nil, at: Date(timeIntervalSince1970: Double(index))))
-        }
-        let model = HistoryModel(store: store)
-        model.didShow()
-        model.moveSelection(by: 2)
-        let edited = ids[198], last = ids[0]
-        #expect(model.selectedID == edited && !model.items.contains { $0.id == last })
-        model.onSelectionChange = { [model] in
-            if model.selectedID == last { model.saveEdits(of: edited, text: "c0", rtf: nil, title: nil) }
-        }
-        model.selectLast()
-        #expect(!model.items.contains { $0.id == last })
-        #expect(model.selectedID == edited && model.scrollJump?.id == edited)
-    }
-
-    /// 351 条全是置顶的，删掉一条、在搜索不到它时撤销（读它附近的一段），再往前读到开头：没置顶的一条都没有，
-    /// 之后照样按至少 200 条没置顶的去读，新复制的出现在列表里。
-    @Test func readingBackToTheTopWithOnlyPinnedClipsStillShowsNewCopies() throws {
+    /// 351 条全是置顶的，删掉一条、在搜索不到它时撤销：清空搜索，选中放回的这条。没置顶的一条都没有，
+    /// 之后照样读最新的 200 条没置顶的，新复制的出现在列表里。
+    @Test func newCopiesShowUpWhenEverythingElseIsPinned() throws {
         let store = try ClipStore(path: ":memory:")
         for index in 0..<351 {
             let id = try store.insert(ClipContent(kind: .text, text: "p\(index)"), source: nil, at: Date(timeIntervalSince1970: Double(index)))
@@ -563,12 +459,11 @@ import PasteMeCore
         let model = HistoryModel(store: store)
         model.didShow()
         model.moveSelection(by: 250)
+        let deleted = model.selectedID
         model.delete()
         model.query = "完全不匹配的文字"
         model.undoDelete()
-        #expect(model.query.isEmpty && model.items.count < 351)
-        model.moveSelection(by: -101)
-        #expect(model.items.count == 351)
+        #expect(model.query.isEmpty && model.items.count == 351 && model.selectedID == deleted)
         var copied: [Int64] = []
         for index in 0..<201 {
             copied.append(try store.insert(ClipContent(kind: .text, text: "新复制的\(index)"), source: nil, at: Date(timeIntervalSince1970: Double(1_000 + index))))
@@ -578,74 +473,41 @@ import PasteMeCore
         #expect(model.items.filter { $0.pinnedToTopAt == nil }.map(\.id) == Array(copied[1...].reversed()))
     }
 
-    // MARK: - Codex 第七轮审查（PR #95）
+    // MARK: - 面板开着跨过午夜（Codex 第七、八轮审查，PR #95）
 
-    /// 选中第 1 张（或第 301 张），预览里把它改成最后一张的文字，⌘→：只读末尾一段，选中最后一张时预览先保存、和它合并，
-    /// 留下的那张不在读出的这一段里。读它附近，选中它，不选这一段的第一张（1000 条时是第 801 张）。
-    @Test(arguments: [(201, 0), (1_000, 0), (1_000, 300)])
-    func jumpingToTheEndWhenTheLastCardIsMergedIntoAnEarlierOneSelectsIt(count: Int, start: Int) throws {
-        let store = try ClipStore(path: ":memory:")
-        var ids: [Int64] = []
-        for index in 0..<count {
-            ids.append(try store.insert(ClipContent(kind: .text, text: "c\(index)"), source: nil, at: Date(timeIntervalSince1970: Double(index))))
-        }
-        let model = HistoryModel(store: store)
-        model.didShow()
-        model.moveSelection(by: start)
-        let edited = ids[count - 1 - start], last = ids[0]
-        #expect(model.selectedID == edited)
-        model.onSelectionChange = { [model] in
-            if model.selectedID == last { model.saveEdits(of: edited, text: "c0", rtf: nil, title: nil) }
-        }
-        model.selectLast()
-        #expect(!model.items.contains { $0.id == last })
-        #expect(model.selectedID == edited && model.items.contains { $0.id == edited })
-        // 第 1 张从头读；第 301 张只读它附近一段。
-        #expect((model.items.first?.id == edited) == (start == 0))
-        #expect(model.scrollJump?.id == edited)
-    }
-
-    /// 第一天 500 条、第二天 100 条，第二天筛选「昨天」，读出第一天最新的 200 条。过了午夜按 ⌘→：「昨天」换成了第二天，
-    /// 整个按第二天读，选中第二天的最后一张；不拿第二天的条数和已读的条数比，停在第一天的第 200 张上。
-    @Test func jumpingToTheEndPastMidnightReadsTheNewDay() throws {
+    /// 第二天筛选「昨天」，往后读到第一天的第 251 条，过了午夜又复制了一条、重新读取：整个换成第二天的 100 条。⌘← 也是。
+    @Test(arguments: [false, true])
+    func rereadingPastMidnightShowsTheNewDay(byJump: Bool) throws {
         let days = try TwoDays(first: 500, second: 100)
         let model = days.model
         model.filters.timeRange = .yesterday
-        #expect(model.items.map(\.id) == Array(days.firstDay[300...].reversed()))
+        model.moveSelection(by: 250)
+        #expect(model.selectedID == days.firstDay[249])
         try days.passMidnight()
-        model.selectLast()
+        if byJump {
+            model.selectFirst()
+        } else {
+            _ = try days.store.insert(ClipContent(kind: .text, text: "新的一天"), source: nil, at: days.clock.now)
+            model.reload()
+        }
         #expect(model.items.map(\.id) == Array(days.secondDay.reversed()))
-        #expect(model.selectedID == days.secondDay[0])
-
-        // ⌘→ 读了第一天末尾的 200 条（跳过 300 条）以后过了午夜，再按 ⌘→：第二天不到 200 条，从头读，不再跳过 300 条。
-        let again = try TwoDays(first: 500, second: 100)
-        again.model.filters.timeRange = .yesterday
-        again.model.selectLast()
-        try again.passMidnight()
-        again.model.selectLast()
-        #expect(again.model.items.map(\.id) == Array(again.secondDay.reversed()))
-        #expect(again.model.selectedID == again.secondDay[0])
+        #expect(model.selectedID == days.secondDay.last)
     }
 
-    /// 同上，⌘→ 读了第一天末尾的 200 条（跳过 300 条），过了午夜又复制了一条、重新读取：整个换成第二天的 100 条，
-    /// 不再跳过 300 条、一条都读不出来。⌘← 也换成新的一天。
-    @Test func rereadingTheEndPastMidnightShowsTheNewDay() throws {
+    /// 筛选「最近 7 天」，往后移到第 501 条，过了午夜又复制了一条：选中的那条还在最近 7 天里，重新读取后还选中它，
+    /// 不跳到刚复制的那条上（Codex 第八轮审查的严重问题）。
+    @Test func rereadingPastMidnightKeepsASelectionThatStillMatches() throws {
         let days = try TwoDays(first: 500, second: 100)
         let model = days.model
-        model.filters.timeRange = .yesterday
-        model.selectLast()
-        #expect(model.items.map(\.id) == Array(days.firstDay[0..<200].reversed()))
+        model.filters.timeRange = .last7Days
+        model.moveSelection(by: 500)
+        let selected = days.firstDay[99]
+        #expect(model.selectedID == selected)
         try days.passMidnight()
-        _ = try days.store.insert(ClipContent(kind: .text, text: "新的一天"), source: nil, at: days.clock.now)
+        let copied = try days.store.insert(ClipContent(kind: .text, text: "新的一天"), source: nil, at: days.clock.now)
         model.reload()
-        #expect(model.items.map(\.id) == Array(days.secondDay.reversed()))
-
-        let again = try TwoDays(first: 300, second: 100)
-        again.model.filters.timeRange = .yesterday
-        try again.passMidnight()
-        again.model.selectFirst()
-        #expect(again.model.items.map(\.id) == Array(again.secondDay.reversed()))
-        #expect(again.model.selectedID == again.secondDay.last)
+        #expect(model.items.first?.id == copied)
+        #expect(model.selectedID == selected && model.items.contains { $0.id == selected })
     }
 }
 

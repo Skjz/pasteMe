@@ -30,11 +30,10 @@ import Testing
         for action in PanelShortcutAction.allCases {
             #expect(settings.shortcut(for: action) == action.defaultCombo)
         }
-        // #90：切换标签是 ⌘[ ⌘]，⌘← ⌘→ 到开头、末尾，⌥← ⌥→ 翻一屏。
+        // #90：切换标签是 ⌘[ ⌘]，⌘← 到开头，⌥← ⌥→ 翻一屏。
         #expect(PanelShortcutAction.previousTab.defaultCombo == KeyCombo(keyCode: 33, modifiers: [.command]))
         #expect(PanelShortcutAction.nextTab.defaultCombo == KeyCombo(keyCode: 30, modifiers: [.command]))
         #expect(PanelShortcutAction.firstCard.defaultCombo == KeyCombo(keyCode: 123, modifiers: [.command]))
-        #expect(PanelShortcutAction.lastCard.defaultCombo == KeyCombo(keyCode: 124, modifiers: [.command]))
         #expect(PanelShortcutAction.previousPage.defaultCombo == KeyCombo(keyCode: 123, modifiers: [.option]))
         #expect(PanelShortcutAction.nextPage.defaultCombo == KeyCombo(keyCode: 124, modifiers: [.option]))
         #expect(PanelShortcutAction.showConversions.defaultCombo == KeyCombo(keyCode: 17, modifiers: [.command]))
@@ -54,7 +53,6 @@ import Testing
         #expect(reread.shortcut(for: .previousTab) == commandLeft)
         #expect(reread.shortcut(for: .nextTab) == controlTab)
         #expect(reread.shortcut(for: .firstCard) == nil)
-        #expect(reread.shortcut(for: .lastCard) == PanelShortcutAction.lastCard.defaultCombo)
         #expect(reread.shortcut(for: .nextPage) == PanelShortcutAction.nextPage.defaultCombo)
 
         // 用户把切换标签改回去以后，新命令拿回自己的默认值。

@@ -769,23 +769,6 @@ public final class ClipStore {
         return db.changes
     }
 
-    /// `query` 的结果一共有多少条，不看 `limit`。Pinboard 里按 `pinboardID` 数。
-    public func count(matching query: ClipQuery) throws -> Int {
-        var sql = "SELECT count(*) FROM clips"
-        var values: [SQLValue] = []
-        if let pinboardID = query.pinboardID {
-            sql += " JOIN pinboard_items AS pin ON pin.clip_id = clips.id AND pin.pinboard_id = ?"
-            values.append(.int(pinboardID))
-        }
-        if let filter = query.filter {
-            sql += " WHERE " + filter.clause
-            values += filter.values
-        }
-        let statement = try db.prepare(sql, values)
-        guard try statement.step() else { return 0 }
-        return Int(statement.int(0))
-    }
-
     public func count() throws -> Int {
         let statement = try db.prepare("SELECT count(*) FROM clips")
         _ = try statement.step()

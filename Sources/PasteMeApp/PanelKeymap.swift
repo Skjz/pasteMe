@@ -81,8 +81,6 @@ enum PanelCommand: Equatable {
     case previewFile(by: Int)
     /// ⌘←：选中第一张卡片（#90）。
     case selectFirst
-    /// ⌘→：选中整个列表的最后一张卡片（#90）。
-    case selectLast
     /// ⌥← ⌥→：往前、往后跳一屏（#90）。
     case movePage(by: Int)
 }
@@ -110,7 +108,7 @@ enum PanelKeyAction: Equatable {
 ///
 /// 焦点在卡片上时空格打开预览，预览开着时空格和 esc 关掉它（#10）。⌘T 在选中的卡片下面弹出「转换」菜单（#27），
 /// ⌘O 打开选中的链接、文件或文件夹（#51），这两个在搜索框里也起作用。⌘[ ⌘] 在「历史」和各个 Pinboard
-/// 之间切换（#90，原来是 ⌘← ⌘→），搜索框里有文字时也能用。⌘← ⌘→ 到第一张、最后一张卡片，⌥← ⌥→ 翻一屏，
+/// 之间切换（#90，原来是 ⌘← ⌘→），搜索框里有文字时也能用。⌘← 到第一张卡片，⌥← ⌥→ 翻一屏，
 /// 规则和 ← → 一样：搜索框里有文字时交给搜索框移动插入点（#9）；预览几个文件的条目时 ⌥← ⌥→ 换文件。
 enum PanelKeymap {
     /// 可录制面板命令的默认组合（#69）。
@@ -194,6 +192,7 @@ enum PanelKeymap {
             return .run(.paste(mode))
         case kVK_LeftArrow, kVK_RightArrow:
             // 搜索框里有文字时，← → 移动光标；没有文字时没有光标可移，直接选择卡片。
+            // 没有录成快捷键的 ⌘→ 这类组合也一样（#69）。
             guard onCards || context.queryIsEmpty else { return .passThrough }
             return .run(.moveSelection(by: key.keyCode == kVK_LeftArrow ? -1 : 1))
         case kVK_DownArrow where !onCards:
@@ -224,7 +223,6 @@ enum PanelKeymap {
         case .nextTab: .switchTab(by: 1)
         case .showConversions: .showConversions
         case .firstCard: .selectFirst
-        case .lastCard: .selectLast
         case .previousPage: .movePage(by: -1)
         case .nextPage: .movePage(by: 1)
         }

@@ -162,7 +162,7 @@ struct HistoryView: View {
                             .padding(.leading, Self.badgeRoom)
                             .transition(Self.cardTransition)
                             .id(card.id)
-                            // 滚到已读部分的一头时接着读（#90）。
+                            // 滚到已读部分的最后一张时接着读（#90）。
                             .onAppear { model.cardAppeared(card.id) }
                     }
                 }
@@ -207,12 +207,12 @@ struct HistoryView: View {
                 transaction.disablesAnimations = true
                 withTransaction(transaction) { proxy.scrollTo(id, anchor: .center) }
             }
-            // ⌘← ⌘→ ⌥← ⌥→（#90）：直接跳过去，不播放逐张滚过去的动画。写在上面几个之后，盖掉选中项变化时带动画的那次。
+            // ⌘← ⌥← ⌥→（#90）：直接跳过去，不播放逐张滚过去的动画。写在上面几个之后，盖掉选中项变化时带动画的那次。
             .onChange(of: model.scrollJump) { _, jump in
                 guard let jump else { return }
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
-                withTransaction(transaction) { proxy.scrollTo(jump.id, anchor: jump.edge == .leading ? .leading : .trailing) }
+                withTransaction(transaction) { proxy.scrollTo(jump.id, anchor: .leading) }
             }
             // 呼出面板时从最前面开始显示：上次可能用触控板滚到了后面，而选中项还是第一张，上面的 scrollTo 不会触发。
             // 已经在最前面时不滚：再滚一次，呼出动画会多缺一帧。

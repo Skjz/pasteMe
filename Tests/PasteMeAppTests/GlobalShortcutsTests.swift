@@ -54,7 +54,7 @@ import PasteMeCore
         #expect(PanelShortcutAction.previousTab.defaultCombo.keyCode == kVK_ANSI_LeftBracket)
         #expect(PanelShortcutAction.nextTab.defaultCombo.keyCode == kVK_ANSI_RightBracket)
         #expect(PanelShortcutAction.firstCard.defaultCombo.keyCode == kVK_LeftArrow)
-        #expect(PanelShortcutAction.lastCard.defaultCombo.keyCode == kVK_RightArrow)
+        #expect(PanelShortcutAction.nextPage.defaultCombo.keyCode == kVK_RightArrow)
         #expect(PanelShortcutAction.showConversions.defaultCombo.keyCode == kVK_ANSI_T)
         #expect(Self.optionCommandK.modifierMask == [.option, .command])
         // 大写锁定和 fn 不算修饰键。

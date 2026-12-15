@@ -60,8 +60,6 @@ public enum PanelShortcutAction: String, CaseIterable, Sendable {
     case showConversions
     /// 选中列表的第一张卡片（#90）。
     case firstCard
-    /// 选中整个列表的最后一张卡片，「历史」还没读出来的部分也算（#90）。
-    case lastCard
     /// 往前、往后跳一屏（#90）。
     case previousPage
     case nextPage
@@ -72,7 +70,6 @@ public enum PanelShortcutAction: String, CaseIterable, Sendable {
         case .nextTab: "切换到下一个标签"
         case .showConversions: "打开转换菜单"
         case .firstCard: "选中第一张卡片"
-        case .lastCard: "选中最后一张卡片"
         case .previousPage: "往前翻一屏"
         case .nextPage: "往后翻一屏"
         }
@@ -80,14 +77,13 @@ public enum PanelShortcutAction: String, CaseIterable, Sendable {
 
     /// 没改过时的快捷键。键码是 Carbon 的 `kVK_ANSI_LeftBracket`（33）、`kVK_ANSI_RightBracket`（30）、
     /// `kVK_ANSI_T`（17）、`kVK_LeftArrow`（123）和 `kVK_RightArrow`（124）。
-    /// 切换标签原来是 ⌘← ⌘→（#90 改成 ⌘[ ⌘]，⌘← ⌘→ 给了到开头、末尾）。
+    /// 切换标签原来是 ⌘← ⌘→（#90 改成 ⌘[ ⌘]，⌘← 给了到开头，⌘→ 空着）。
     public var defaultCombo: KeyCombo {
         switch self {
         case .previousTab: KeyCombo(keyCode: 33, modifiers: [.command])
         case .nextTab: KeyCombo(keyCode: 30, modifiers: [.command])
         case .showConversions: KeyCombo(keyCode: 17, modifiers: [.command])
         case .firstCard: KeyCombo(keyCode: 123, modifiers: [.command])
-        case .lastCard: KeyCombo(keyCode: 124, modifiers: [.command])
         case .previousPage: KeyCombo(keyCode: 123, modifiers: [.option])
         case .nextPage: KeyCombo(keyCode: 124, modifiers: [.option])
         }
